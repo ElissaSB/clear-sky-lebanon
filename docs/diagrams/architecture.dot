@@ -1,0 +1,36 @@
+digraph G {
+  rankdir=LR; nodesep=0.25; ranksep=0.55; splines=spline;
+  node [shape=box, style="rounded,filled", fillcolor="#ffffff", color="#8593a6", fontname="Helvetica", fontsize=11, margin="0.15,0.08"];
+  edge [color="#4b5a6e", arrowsize=0.7, fontname="Helvetica", fontsize=9, fontcolor="#4b5a6e"];
+  subgraph cluster_src { label="Sources"; fontname="Helvetica-Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f6fa"; color="#d6e0eb";
+    ES  [label="Earth Search STAC API\nSentinel-2 L2A items\nPOST, 100 per page, next link\nincremental on created"];
+    OM  [label="Open-Meteo Historical\nForecast API\nhourly cloud cover, UTC\n8 governorate points"];
+    HDX [label="HDX COD-AB Lebanon\nzipped shapefile\nadmin 1, 2, 3"];
+  }
+  subgraph cluster_raw { label="Raw layer: data/raw/ (untouched)"; fontname="Helvetica-Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f6fa"; color="#d6e0eb";
+    RES  [label="earth_search/<run>/\npage_NNN.json"];
+    ROM  [label="open_meteo/<run>/\ncloud_cover_YYYY-MM.json"];
+    RHDX [label="lbn_admin_boundaries\n.shp.zip"];
+    MAN  [label="manifest.jsonl\nsource, URL, time,\nrecords, SHA-256", fillcolor="#eef4fa"];
+  }
+  subgraph cluster_stg { label="Staging"; fontname="Helvetica-Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f6fa"; color="#d6e0eb";
+    S1 [label="stg_s2_items\nupsert by id"];
+    S2 [label="stg_weather\nupsert by governorate + hour"];
+    S3 [label="26 districts (EPSG:32636)\ndistrict -> governorate link\n8 weather points"];
+  }
+  T [label="Transform and test\nJoin 1: footprints x districts\nJoin 2: + weather, nearest UTC hour\nrules: coverage, cloud, delay\ndata tests: stop / quarantine / warn", fillcolor="#eef4fa"];
+  Q [label="quarantine\n(record, test, reason)"];
+  subgraph cluster_wh { label="Warehouse: DuckDB star schema"; fontname="Helvetica-Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f6fa"; color="#d6e0eb";
+    F  [label="fact_image_district", fillcolor="#cfe0f1"];
+    D  [label="dim_date\ndim_district\ndim_image"];
+    RL [label="run_log"];
+  }
+  DASH [label="Dash dashboard\ndashboard/app.py", fillcolor="#cfe0f1"];
+  MG   [label="MongoDB s2_items_raw\naggregation (bonus)", shape=cylinder, style=filled, fillcolor="#ffffff"];
+  ES -> RES -> S1; OM -> ROM -> S2; HDX -> RHDX -> S3; RHDX -> MAN [style=invis];
+  S1 -> T; S2 -> T; S3 -> T;
+  T -> F; F -> D [dir=none]; T -> Q [style=dashed];
+  F -> DASH; D -> DASH [style=invis]; RL -> DASH [style=dashed];
+  RES -> MG [style=dashed];
+
+}

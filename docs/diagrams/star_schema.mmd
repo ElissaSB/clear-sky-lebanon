@@ -1,0 +1,45 @@
+erDiagram
+  fact_image_district }o--|| dim_image : image_key
+  fact_image_district }o--|| dim_district : district_key
+  fact_image_district }o--|| dim_date : date_key
+  fact_image_district {
+    varchar image_key FK
+    varchar district_key FK
+    int date_key FK
+    double item_coverage "share of district covered by this item"
+    double day_coverage "union of the day's items"
+    double day_cloud "overlap counted once"
+    int n_items_day
+    bool is_day_representative "one per district and date"
+    bool is_usable_day "coverage >= 0.5 and cloud <= 20"
+    double weather_cloud "Open-Meteo, nearest UTC hour"
+    timestamptz weather_hour_utc
+  }
+  dim_image {
+    varchar image_key PK "Earth Search item id"
+    varchar platform
+    varchar tile
+    timestamptz acquired
+    timestamptz created
+    timestamptz generation_time
+    double cloud_cover
+    double nodata_pct
+    double delay_h "created - acquired"
+    double processing_h "generation - acquired"
+  }
+  dim_district {
+    varchar district_key PK "adm2 pcode"
+    varchar district
+    varchar governorate_code
+    varchar governorate
+    double area_km2
+  }
+  dim_date {
+    int date_key PK "YYYYMMDD"
+    date date
+    int year
+    int month
+    varchar year_month
+    int day
+    varchar weekday
+  }
