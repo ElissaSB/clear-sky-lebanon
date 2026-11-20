@@ -1,0 +1,34 @@
+"""Data tests for the district table. Each test returns (name, severity, passed, detail).
+
+Severities: 'stop' = the pipeline must not continue; 'warn' = report and continue.
+"""
+from src.config import AREA_TOLERANCE, LEBANON_AREA_KM2, N_DISTRICTS, N_GOVERNORATES
+
+
+def check_districts(districts, link, official_admin2):
+    """Run the district tests. official_admin2 is the official 26-district layer, used as a reference."""
+    results = []
+    total = districts["area_km2"].sum()
+
+    results.append(("exactly 26 districts", "stop", len(districts) == N_DISTRICTS, f"{len(districts)} districts"))
+    results.append(("district codes unique", "stop", districts["adm2_pcode"].is_unique, ""))
+    results.append(("total area close to Lebanon", "stop",
+                    abs(total - LEBANON_AREA_KM2) / LEBANON_AREA_KM2 <= AREA_TOLERANCE,
+                    f"{total:,.0f} km2 vs {LEBANON_AREA_KM2:,} km2"))
+    same_codes = set(districts["adm2_pcode"]) == set(official_admin2["adm2_pcode"])
+    results.append(("same districts as official admin2 layer", "stop", same_codes, ""))
+    results.append(("every district linked to one governorate", "stop",
+                    link["adm2_pcode"].is_unique and set(link["adm2_pcode"]) == set(districts["adm2_pcode"]),
+                    f"{len(link)} links"))
+    results.append(("8 governorates used", "warn", link["adm1_pcode"].nunique() == N_GOVERNORATES,
+                    f"{link['adm1_pcode'].nunique()} governorates"))
+    results.append(("each district mostly inside its governorate", "warn",
+                    bool((link["share_in_governorate"] >= 0.9).all()),
+                    f"lowest share {link['share_in_governorate'].min():.2f}"))
+    return results
+
+
+def report(results):
+    """Log the results and stop the pipeline if a 'stop' test failed."""
+    from src.quality.checks import report as log_report
+    log_report(results, "districts")
