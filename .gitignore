@@ -1,0 +1,17 @@
+# Secrets and data never go to GitHub
+.env
+data/
+*.duckdb
+*.duckdb.wal
+logs/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
+.idea/
+.vscode/
