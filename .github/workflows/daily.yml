@@ -1,0 +1,62 @@
+# Scheduling: the pipeline runs every day and only reads what Earth Search indexed since the last run.
+# The data folder (DuckDB file, watermark, raw files) is kept between runs with the Actions cache.
+name: Daily pipeline
+
+on:
+  schedule:
+    - cron: "17 4 * * *"        # every day at 04:17 UTC
+  workflow_dispatch:            # "Run workflow" button; dates optional (pilot period), empty = incremental
+    inputs:
+      start:
+        description: "First acquisition date YYYY-MM-DD (empty = normal incremental run)"
+        required: false
+        default: ""
+      end:
+        description: "Last acquisition date YYYY-MM-DD"
+        required: false
+        default: ""
+
+concurrency: daily-pipeline     # never two runs at the same time
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Restore the data of the previous run
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: pipeline-data-${{ github.run_id }}
+          restore-keys: pipeline-data-
+      - name: Run the pipeline
+        env:
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+        run: |
+          if [ -n "$START" ]; then python run_pipeline.py --start "$START" --end "$END"; else python run_pipeline.py; fi
+      - name: Results (shown on the run page)
+        run: |
+          python -m src.results --json results.json >> "$GITHUB_STEP_SUMMARY"
+          { echo; echo "<details><summary>results.json</summary>"; echo; echo '```json'; cat results.json; echo; echo '```'; echo "</details>"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the data for the next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: pipeline-data-${{ github.run_id }}
+      - name: Show the run log (start, end, rows, status)
+        if: always()
+        run: python -c "import duckdb; con = duckdb.connect('data/clear_sky.duckdb', read_only=True); con.sql('SELECT * FROM run_log ORDER BY started_utc DESC LIMIT 10').show()"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daily-pipeline-results
+          path: |
+            logs/pipeline.log
+            results.json

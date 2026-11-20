@@ -1,0 +1,41 @@
+# Continuous integration: on every push, the unit tests, then a small end-to-end run on real data.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: pytest -q
+
+  small-run:
+    needs: tests
+    runs-on: ubuntu-latest
+    env:
+      CLEAR_SKY_DATA: /tmp/clear_sky_ci          # throw-away data folder, never committed
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Pipeline on five recent days (real sources)
+        run: python run_pipeline.py --start "$(date -u -d '7 days ago' +%F)" --end "$(date -u -d '3 days ago' +%F)"
+      - name: Show the run log
+        if: always()
+        run: python -c "import duckdb; con = duckdb.connect('/tmp/clear_sky_ci/clear_sky.duckdb', read_only=True); con.sql('SELECT * FROM run_log').show()"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-pipeline-log
+          path: logs/pipeline.log

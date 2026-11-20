@@ -1,0 +1,37 @@
+# Extension (bonus): raw Earth Search JSON in MongoDB + aggregation (usable images per tile and month).
+# Separate from CI. Runs after each successful daily pipeline, or with the "Run workflow" button.
+name: MongoDB extension
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Daily pipeline"]
+    types: [completed]
+
+jobs:
+  mongo:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+    env:
+      MONGO_URI: mongodb://localhost:27017
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Restore the raw files of the daily pipeline
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: pipeline-data-${{ github.run_id }}
+          restore-keys: pipeline-data-
+          fail-on-cache-miss: true
+      - name: Load raw JSON into MongoDB and run the aggregation
+        run: python -m src.load.mongo | tee -a "$GITHUB_STEP_SUMMARY"

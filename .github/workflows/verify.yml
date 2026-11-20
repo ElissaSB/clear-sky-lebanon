@@ -1,0 +1,104 @@
+# Full verification from a fresh clone, on real data (run by hand: Actions > Verify > Run workflow).
+# Linux: README steps, every test, idempotence, incremental watermark, audit, MongoDB on the real raw JSON.
+# macOS: the README commands exactly as a MacBook user types them, then the dashboard answers on port 8050.
+name: Verify
+
+on:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+    env:
+      MONGO_URI: mongodb://localhost:27017
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (README)
+        run: pip install -r requirements.txt
+      - name: Unit and end-to-end tests
+        run: |
+          pytest -q | tee pytest.txt
+          { echo "## pytest"; echo '```'; tail -3 pytest.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: One month end to end (October 2026)
+        run: python run_pipeline.py --start 2026-10-01 --end 2026-10-31
+      - name: Six months (first incremental run, saves the watermark)
+        run: python run_pipeline.py
+      - name: Idempotence - the same period again must give exactly the same tables
+        run: |
+          python scripts/verify_project.py --fingerprint fp_before.json
+          python run_pipeline.py --start 2026-10-01 --end 2026-10-31
+          python scripts/verify_project.py --fingerprint fp_after.json
+          python scripts/verify_project.py --compare fp_before.json fp_after.json | tee idem.txt
+          cat idem.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Second incremental run (reads from the watermark minus 2 days)
+        run: |
+          python run_pipeline.py
+          python scripts/verify_project.py --fingerprint fp_incremental.json
+          { echo "## Second incremental run"; echo '```';
+            grep "Earth Search" logs/pipeline.log | tail -4;
+            python scripts/verify_project.py --compare fp_after.json fp_incremental.json || true;
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Verification and audit report
+        run: python scripts/verify_project.py --json audit.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Dashboard callbacks on the real warehouse
+        run: |
+          python scripts/check_dashboard.py | tee dash.txt
+          { echo "## Dashboard"; echo '```'; tail -1 dash.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: MongoDB extension on the real raw JSON
+        run: |
+          python -m src.load.mongo | tee mongo.txt
+          python - <<'EOF' | tee -a mongo.txt
+          import json, pathlib
+          ids = {f["id"] for p in pathlib.Path("data/raw/earth_search").glob("*/page_*.json")
+                 for f in json.loads(p.read_text())["features"]}
+          print(f"distinct item ids in the raw files: {len(ids)}")
+          EOF
+          { echo "## MongoDB"; cat mongo.txt; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Result tables
+        run: python -m src.results --json results.json > results.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verify-linux
+          path: |
+            logs/pipeline.log
+            audit.json
+            results.json
+            results.md
+            fp_*.json
+            pytest.txt
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: README commands, as typed on a MacBook
+        run: |
+          python3.12 -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pytest -q | tail -1
+          python run_pipeline.py --start 2026-10-01 --end 2026-10-31
+          python run_pipeline.py
+          python scripts/check_dashboard.py | tail -1
+          python dashboard/app.py > dash.log 2>&1 &
+          sleep 25
+          code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8050/)
+          layout=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8050/_dash-layout)
+          { echo "## macOS ($(sw_vers -productVersion), $(python --version))";
+            echo "- pytest: $(pytest -q 2>/dev/null | tail -1)";
+            echo "- runs: $(python -c "import duckdb; print(duckdb.connect('data/clear_sky.duckdb', read_only=True).sql('SELECT mode, status FROM run_log').fetchall())")";
+            echo "- dashboard http://127.0.0.1:8050/ -> $code, /_dash-layout -> $layout"; } >> "$GITHUB_STEP_SUMMARY"
+          test "$code" = "200" && test "$layout" = "200"
