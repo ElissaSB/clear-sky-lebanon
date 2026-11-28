@@ -80,6 +80,8 @@ def district_days(items, districts):
     dist["district_area"] = dist.geometry.area
     pairs = gpd.sjoin(geo, dist, how="inner", predicate="intersects")
     if pairs.empty:
+        log.info("Join 1 row counts: %d items x %d districts -> 0 rows (no item touches a district)",
+                 len(geo), len(dist))
         return pd.DataFrame(columns=FACT_COLUMNS)
 
     district_geom = dist.set_index("adm2_pcode").geometry
@@ -89,9 +91,12 @@ def district_days(items, districts):
     # a footprint that only grazes the border (< 0.1 % of the district, e.g. reprojection slivers) is not an overlap
     n_pairs = len(pairs)
     pairs = pairs[pairs["item_coverage"] >= MIN_OVERLAP].copy()
-    if n_pairs > len(pairs):      # counted and logged, not silently dropped
-        log.info("Join 1: %d item-district overlaps below %.1f %% of the district ignored (border slivers); %d kept",
-                 n_pairs - len(pairs), MIN_OVERLAP * 100, len(pairs))
+    # row counts before and after the join, every time: nothing disappears without being counted
+    n_matched = pairs["id"].nunique()
+    log.info("Join 1 row counts: %d items x %d districts -> %d intersecting pairs - %d border slivers "
+             "(< %.1f %% of the district) = %d rows; %d items matched, %d touch no district",
+             len(geo), len(dist), n_pairs, n_pairs - len(pairs), MIN_OVERLAP * 100, len(pairs),
+             n_matched, len(geo) - n_matched)
     pairs["acq_date"] = pairs["acquired"].dt.tz_convert("UTC").dt.date
 
     rows = []
@@ -131,6 +136,8 @@ def attach_weather(fact, link, weather):
         columns={"hour_utc": "weather_hour_utc", "cloud_cover": "weather_cloud"})
     w["weather_hour_utc"] = pd.to_datetime(w["weather_hour_utc"], utc=True)
     out = out.merge(w, on=["adm1_pcode", "weather_hour_utc"], how="left", validate="many_to_one")
+    log.info("Join 2 row counts: %d rows before -> %d rows after; %d with a weather value", len(fact), len(out),
+             int(out["weather_cloud"].notna().sum()))
     return out.drop(columns=["adm2_pcode"])
 
 
