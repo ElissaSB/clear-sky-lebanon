@@ -16,8 +16,11 @@ CREATE TABLE IF NOT EXISTS quarantine (
     quarantined_utc TIMESTAMPTZ DEFAULT now());
 CREATE TABLE IF NOT EXISTS run_log (
     run_id VARCHAR PRIMARY KEY, mode VARCHAR, started_utc TIMESTAMPTZ, ended_utc TIMESTAMPTZ,
-    items_extracted INTEGER, fact_rows INTEGER, quarantined INTEGER, status VARCHAR, message VARCHAR);
+    items_extracted INTEGER, fact_rows INTEGER, quarantined INTEGER, status VARCHAR, message VARCHAR,
+    items_loaded INTEGER, items_left_out INTEGER);
 """
+# columns added after the first version: a warehouse built earlier (e.g. kept by the daily workflow) is upgraded
+RUN_LOG_NEW_COLUMNS = ["items_loaded", "items_left_out"]
 
 
 def _plain(frame):
@@ -29,8 +32,19 @@ def _plain(frame):
 def connect(path=WAREHOUSE):
     path.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(path))
+    con.execute("SET TimeZone = 'UTC'")
     con.execute(STAGING_DDL)
+    for column in RUN_LOG_NEW_COLUMNS:
+        con.execute(f"ALTER TABLE run_log ADD COLUMN IF NOT EXISTS {column} INTEGER")
     return con
+
+
+def count_rows(con, table):
+    """Number of rows of a table, or None if the table does not exist yet."""
+    try:
+        return con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+    except duckdb.CatalogException:
+        return None
 
 
 def upsert_items(con, items):
@@ -67,14 +81,40 @@ def upsert_weather(con, weather):
 
 
 def add_quarantine(con, rows):
-    """rows: DataFrame with run_id, source, record_id, check_name, reason."""
+    """rows: DataFrame with run_id, source, record_id, check_name, reason.
+
+    A record already quarantined for the same test is not added again (the overlap window re-reads items),
+    so running the pipeline twice leaves the same quarantine table. Returns the rows set aside by this run.
+    """
     if rows is None or rows.empty:
         return 0
     con.register("q", _plain(rows))
-    con.execute("INSERT INTO quarantine (run_id, source, record_id, check_name, reason) "
-                "SELECT run_id, source, record_id, check_name, reason FROM q")
+    con.execute("""INSERT INTO quarantine (run_id, source, record_id, check_name, reason)
+                   SELECT DISTINCT q.run_id, q.source, q.record_id, q.check_name, q.reason FROM q
+                   WHERE NOT EXISTS (SELECT 1 FROM quarantine x WHERE x.source = q.source
+                                     AND x.record_id = q.record_id AND x.check_name = q.check_name)""")
     con.unregister("q")
     return len(rows)
+
+
+def replace_quarantine(con, source, check_names, rows):
+    """Rows set aside by a rule that is re-evaluated on everything in staging at every run.
+
+    The previous rows of these tests are replaced by the current ones, so a re-run never duplicates them and
+    an item that no longer breaks the rule leaves the quarantine table.
+    """
+    marks = ", ".join("?" for _ in check_names)
+    con.execute(f"DELETE FROM quarantine WHERE source = ? AND check_name IN ({marks})", [source, *check_names])
+    return add_quarantine(con, rows)
+
+
+def replace_cadastres(con, cadastres, run_id):
+    """Staging table of the HDX cadastres (rebuilt from the raw zip at every run: idempotent)."""
+    table = _plain(cadastres.assign(loaded_run=run_id))
+    con.register("cadastres_df", table)
+    con.execute("CREATE OR REPLACE TABLE stg_cadastres AS SELECT * FROM cadastres_df")
+    con.unregister("cadastres_df")
+    return len(cadastres)
 
 
 def quarantined_ids(con, source):
@@ -86,10 +126,11 @@ def start_run(con, run_id, mode, started):
                 [run_id, mode, started])
 
 
-def end_run(con, run_id, ended, status, message="", items=None, fact_rows=None, quarantined=None):
+def end_run(con, run_id, ended, status, message="", items=None, fact_rows=None, quarantined=None,
+            items_loaded=None, items_left_out=None):
     con.execute("""UPDATE run_log SET ended_utc = ?, status = ?, message = ?, items_extracted = ?,
-                   fact_rows = ?, quarantined = ? WHERE run_id = ?""",
-                [ended, status, message, items, fact_rows, quarantined, run_id])
+                   fact_rows = ?, quarantined = ?, items_loaded = ?, items_left_out = ? WHERE run_id = ?""",
+                [ended, status, message, items, fact_rows, quarantined, items_loaded, items_left_out, run_id])
 
 
 def build_star_schema(con, districts, images, fact):
@@ -108,12 +149,15 @@ def build_star_schema(con, districts, images, fact):
         CREATE OR REPLACE TABLE dim_image AS
         SELECT id AS image_key, platform, tile, acquired, created, generation_time, cloud_cover,
                nodata_pct, delay_h, processing_h FROM images_df""")
+    # a complete calendar from the first to the last acquisition date, so that days and months without
+    # any usable image still exist in the date dimension (they count as 0, they do not disappear)
     con.execute("""
         CREATE OR REPLACE TABLE dim_date AS
-        SELECT DISTINCT CAST(strftime(acq_date, '%Y%m%d') AS INTEGER) AS date_key, acq_date AS date,
-               year(acq_date) AS year, month(acq_date) AS month, strftime(acq_date, '%Y-%m') AS year_month,
-               dayofmonth(acq_date) AS day, dayname(acq_date) AS weekday
-        FROM fact_df""")
+        WITH span AS (SELECT min(acq_date) AS first_day, max(acq_date) AS last_day FROM fact_df)
+        SELECT CAST(strftime(d, '%Y%m%d') AS INTEGER) AS date_key, CAST(d AS DATE) AS date,
+               year(d) AS year, month(d) AS month, strftime(d, '%Y-%m') AS year_month,
+               dayofmonth(d) AS day, dayname(d) AS weekday, isodow(d) IN (6, 7) AS is_weekend
+        FROM span, range(span.first_day, span.last_day + INTERVAL 1 DAY, INTERVAL 1 DAY) AS t(d)""")
     con.execute("""
         CREATE OR REPLACE TABLE fact_image_district AS
         SELECT image_key, district_key, CAST(strftime(acq_date, '%Y%m%d') AS INTEGER) AS date_key,
