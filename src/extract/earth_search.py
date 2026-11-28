@@ -13,7 +13,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 
-from src.config import (BACKFILL_MONTHS, COLLECTION, EARTH_SEARCH_URL, LEBANON_BBOX, OVERLAP_DAYS,
+from src.config import (BACKFILL_MONTHS, COLLECTION, EARTH_SEARCH_URL, LEBANON_BBOX, MAX_PAGES, OVERLAP_DAYS,
                         PAGE_SIZE, RAW, STATE)
 from src.extract import manifest
 from src.web import make_session, pause
@@ -91,7 +91,7 @@ def extract(run_id, start=None, end=None, session=None):
         data = r.json()
         page += 1
         path = out_dir / f"page_{page:03d}.json"
-        path.write_bytes(r.content)                 # the response body exactly as received
+        path.write_text(json.dumps(data))
         manifest.record("earth_search", url, path, len(data.get("features", [])), run_id)
         for item in data.get("features", []):
             created = item["properties"].get("created")
@@ -101,6 +101,8 @@ def extract(run_id, start=None, end=None, session=None):
         nxt = next_request(data, body)
         if nxt is None:
             break
+        if page >= MAX_PAGES:           # the API keeps sending a next link: stop instead of looping forever
+            raise RuntimeError(f"Earth Search: more than {MAX_PAGES} pages, stopping (the paging may be broken)")
         url, request_body = nxt
         pause()
 

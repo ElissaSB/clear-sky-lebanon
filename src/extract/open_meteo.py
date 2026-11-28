@@ -16,11 +16,6 @@ from src.web import make_session, pause
 log = logging.getLogger(__name__)
 
 
-def points_file(path):
-    """The small file next to a raw response that lists the governorate of each location, in order."""
-    return path.with_name(path.stem + ".points.json")
-
-
 def month_chunks(start, end):
     """Split [start, end] (dates) into calendar-month pieces."""
     chunks, current = [], start
@@ -52,10 +47,9 @@ def extract(run_id, points, start, end, session=None):
         r.raise_for_status()
         data = r.json()
         locations = data if isinstance(data, list) else [data]     # several points return a list
+        payload = {"adm1_pcode": list(points["adm1_pcode"]), "locations": locations}
         path = out_dir / f"cloud_cover_{chunk_start:%Y-%m}.json"
-        path.write_bytes(r.content)                 # the response body exactly as received
-        # which governorate each location of the response belongs to (same order as the request)
-        points_file(path).write_text(json.dumps({"adm1_pcode": list(points["adm1_pcode"])}))
+        path.write_text(json.dumps(payload))
         n_rows = sum(len(loc["hourly"]["time"]) for loc in locations)
         manifest.record("open_meteo", r.url, path, n_rows, run_id)
         files.append(path)
