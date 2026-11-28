@@ -26,7 +26,7 @@ from src.extract.earth_search import WATERMARK_FILE  # noqa: E402
 from src.results import first_full_day, month_status, observation_window  # noqa: E402
 from src.transform import joins  # noqa: E402
 
-TABLES = ["stg_s2_items", "stg_weather", "quarantine", "dim_date", "dim_district", "dim_image", "fact_image_district"]
+TABLES = ["stg_s2_items", "stg_weather", "stg_cadastres", "quarantine", "dim_date", "dim_district", "dim_image", "fact_image_district"]
 OUT, NUMBERS = [], {}
 
 
@@ -87,6 +87,7 @@ def main():
         sys.exit(0 if same else 1)
 
     con = duckdb.connect(str(WAREHOUSE), read_only=True)
+    con.execute("SET TimeZone = 'UTC'")
     if args.fingerprint:
         Path(args.fingerprint).write_text(json.dumps(fingerprint(con), indent=1))
         print(f"fingerprint saved to {args.fingerprint}")
@@ -120,11 +121,22 @@ def main():
         created = [pd.Timestamp(f["properties"]["created"]) for f in feats if f.get("properties", {}).get("created")]
         max_raw_created = max([max_raw_created, *created]) if created else max_raw_created
     items = load_items(con)
-    q_items = con.execute("SELECT count(DISTINCT record_id) FROM quarantine WHERE source = 'earth_search'").fetchone()[0]
+    q_items = con.execute("SELECT count(DISTINCT record_id) FROM quarantine WHERE source = 'earth_search' "
+                          "AND check_name NOT LIKE 'rule:%'").fetchone()[0]        # items that failed an item test
+    q_rules = con.execute("SELECT count(DISTINCT record_id) FROM quarantine WHERE source = 'earth_search' "
+                          "AND check_name LIKE 'rule:%'").fetchone()[0]            # valid items left out by a rule
     say(f"- Earth Search features saved (all runs, re-reads included): {raw_features:,}; distinct item ids: {len(raw_ids):,}")
     say(f"- staging items: {len(items):,}; quarantined items: {q_items}")
     check("distinct raw ids = staging items + quarantined items", len(raw_ids) == len(items) + q_items,
           f"{len(raw_ids)} = {len(items)} + {q_items}")
+
+    n_images = con.execute("SELECT count(*) FROM dim_image").fetchone()[0]
+    check("staging items = images in the star schema + items left out by rules (all in quarantine)",
+          len(items) == n_images + q_rules, f"{len(items)} = {n_images} + {q_rules}")
+    n_cad, n_cad_valid = con.execute("SELECT count(*), sum(is_valid::INT) FROM stg_cadastres").fetchone()
+    q_cad = con.execute("SELECT count(*) FROM quarantine WHERE source = 'hdx'").fetchone()[0]
+    check("HDX polygons = real cadastres + placeholders in quarantine", n_cad == n_cad_valid + q_cad,
+          f"{n_cad} = {n_cad_valid} + {q_cad}")
 
     kept, left_out = joins.split_nodata(items)
     districts = gpd.read_parquet(PROCESSED / "districts.parquet")
@@ -141,7 +153,7 @@ def main():
     check("Join 2 keeps every row of Join 1", len(joined) == len(fact_rebuilt))
     check("the warehouse fact table equals a fresh recomputation from staging", len(fact) == len(fact_rebuilt))
     NUMBERS["counts"] = {"raw_features": raw_features, "raw_ids": len(raw_ids), "staging_items": len(items),
-                         "quarantined_items": int(q_items), "kept": len(kept), "nodata_left_out": len(left_out),
+                         "quarantined_items": int(q_items), "left_out_by_rules": int(q_rules), "kept": len(kept), "nodata_left_out": len(left_out),
                          "outside_lebanon": outside, "fact_rows": len(fact)}
 
     # ---------------------------------------------------------------- C4 data tests
