@@ -48,7 +48,13 @@ def parse_weather(files, run_id):
     frames = []
     for path in files:
         payload = json.loads(path.read_text())
-        for code, loc in zip(payload["adm1_pcode"], payload["locations"]):
+        if isinstance(payload, dict) and "locations" in payload:
+            codes, locations = payload["adm1_pcode"], payload["locations"]
+        else:
+            locations = payload if isinstance(payload, list) else [payload]
+            points_path = path.with_name(path.stem + ".points.json")
+            codes = json.loads(points_path.read_text())["adm1_pcode"]
+        for code, loc in zip(codes, locations):
             df = pd.DataFrame({"hour_utc": loc["hourly"]["time"], "cloud_cover": loc["hourly"]["cloud_cover"]})
             df["adm1_pcode"] = code
             df["grid_lat"], df["grid_lon"] = loc.get("latitude"), loc.get("longitude")
