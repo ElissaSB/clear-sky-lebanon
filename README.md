@@ -93,9 +93,8 @@ Screenshots from the real warehouse: `docs/screenshots/`.
 
 ## Documents
 
-`docs/Clear_Sky_Lebanon_Report.pdf` (report), `docs/Clear_Sky_Lebanon_Slides.pdf` (presentation),
-`docs/PRESENTATION_PLAN.md` (timing and demo script), `docs/VERIFICATION.md` (real-data checks, 20 Nov 2026),
-`docs/CONTRIBUTIONS.md` (who did what, and the use of AI assistants).
+`docs/VERIFICATION.md` (checks on real data), `docs/PRESENTATION_PLAN.md` (timing and demo script),
+`docs/diagrams/` and `docs/screenshots/`.
 
 ## Credits
 
