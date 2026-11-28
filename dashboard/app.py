@@ -39,6 +39,7 @@ SOURCE_NAMES = {"hdx": "boundary polygons", "earth_search": "satellite items", "
 # ---------------------------------------------------------------- data (warehouse only)
 def load():
     with duckdb.connect(str(WAREHOUSE), read_only=True) as con:
+        con.execute("SET TimeZone = 'UTC'")
         days = con.execute("""
             SELECT f.district_key, d.district, d.governorate, dt.date, dt.year_month,
                    f.day_coverage, f.day_cloud, f.weather_cloud, f.n_items_day, i.platform
@@ -314,7 +315,7 @@ health_page = [
     row(panel("Run log", table(RUNS[["started", "mode", "status", "seconds", "items_extracted", "fact_rows",
                                      "quarantined"]].rename(columns={"quarantined": "items_quarantined"})),
               hint="newest first, from run_log")),
-    row(panel("Quarantine", table(QUARANTINE), hint="records that failed a data test")),
+    row(panel("Quarantine", table(QUARANTINE), hint="records set aside by a data test or a rule, with the reason")),
 ]
 
 
