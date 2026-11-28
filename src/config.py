@@ -31,6 +31,7 @@ OPEN_METEO_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 HDX_PACKAGE_URL = "https://data.humdata.org/api/3/action/package_show"
 HDX_DATASET_ID = "cod-ab-lbn"
 HDX_SHP_NAME = "lbn_admin_boundaries.shp.zip"
+HDX_COUNT_LAYER = "lbn_admin3"        # the manifest counts the polygons of this layer (the grain of stg_cadastres)
 
 # Business rules (approved proposal)
 MIN_COVERAGE = 0.50                   # the images of a day cover at least 50 % of the district's area

@@ -18,7 +18,9 @@ from src.config import BACKFILL_MONTHS, CRS_LONLAT, CRS_METRIC, MAX_CLOUD, PROCE
 
 
 def observation_window(runs):
-    """(first, last) moment the warehouse covers, from the successful runs in run_log.
+    """(first, last) moment the answer covers: the last six months of what the successful runs have read.
+
+    The warehouse keeps older images; the dashboard and the result tables do not count them.
 
     An incremental run reads acquisitions from (start - 31 days x BACKFILL_MONTHS) to its start;
     a period run reads its own dates, whole days. Times are UTC, without time zone.
@@ -34,7 +36,28 @@ def observation_window(runs):
             starts.append(started - timedelta(days=31 * BACKFILL_MONTHS)), ends.append(started)
     if not starts:
         return None, None
-    return min(starts), max(ends)
+    end = max(ends)
+    return max(min(starts), end - timedelta(days=31 * BACKFILL_MONTHS)), end
+
+
+def since_text(start):
+    """The window start as a UTC timestamp for SQL (a very old date when no run is logged)."""
+    return "1900-01-01 00:00:00+00" if start is None else f"{start:%Y-%m-%d %H:%M:%S.%f}+00"
+
+
+def limit_to_window(con):
+    """Make the result queries see only the images of the observation window.
+
+    Two temporary views with the same names as the tables hide the older rows for this connection only;
+    nothing in the warehouse changes.
+    """
+    runs = con.execute("SELECT mode, status, started_utc FROM run_log").df()
+    since = since_text(observation_window(runs)[0])
+    db = con.execute("SELECT current_database()").fetchone()[0]
+    con.execute(f"""CREATE TEMP VIEW dim_image AS
+        SELECT * FROM "{db}".main.dim_image WHERE acquired >= TIMESTAMPTZ '{since}'""")
+    con.execute(f"""CREATE TEMP VIEW fact_image_district AS
+        SELECT f.* FROM "{db}".main.fact_image_district f SEMI JOIN dim_image i ON f.image_key = i.image_key""")
 
 
 def month_status(months, start, end):
@@ -101,6 +124,7 @@ QUERIES = {
 def read_tables(path=WAREHOUSE):
     with duckdb.connect(str(path), read_only=True) as con:
         con.execute("SET TimeZone = 'UTC'")
+        limit_to_window(con)
         return {name: con.execute(sql).df() for name, sql in QUERIES.items()}
 
 
