@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.config import (CRS_METRIC, LOGS, MAX_CLOUD, MAX_NODATA, MIN_COVERAGE, OVERLAP_DAYS,  # noqa: E402
                         PROCESSED, RAW, WAREHOUSE)
 from src.extract.earth_search import WATERMARK_FILE  # noqa: E402
-from src.results import first_full_day, month_status, observation_window  # noqa: E402
+from src.results import first_full_day, month_status, observation_window, since_text  # noqa: E402
 from src.transform import joins  # noqa: E402
 
 TABLES = ["stg_s2_items", "stg_weather", "stg_cadastres", "quarantine", "dim_date", "dim_district", "dim_image", "fact_image_district"]
@@ -289,8 +289,10 @@ def main():
 
     # ---------------------------------------------------------------- A4 delays
     say("## A4. Catalogue delay (one row per image)")
+    # A4 to A7 answer the question, so they count the same last six months as the dashboard
+    since = since_text(observation_window(runs)[0])
     img = con.execute("SELECT image_key, platform, tile, acquired, created, generation_time, delay_h, processing_h "
-                      "FROM dim_image").df()
+                      "FROM dim_image WHERE acquired >= CAST(? AS TIMESTAMPTZ)", [since]).df()
     d = img["delay_h"]
     say(f"- images: {len(img)}; median {d.median():.1f} h; 90th percentile {d.quantile(.9):.1f} h; "
         f"within 24 h: {(d <= 24).mean():.1%}; over 72 h: {int((d > 72).sum())}")
@@ -309,7 +311,7 @@ def main():
     rep = con.execute("""SELECT f.district_key, f.date_key, f.day_coverage, f.day_cloud, f.weather_cloud,
                                 f.weather_hour_utc, i.acquired
                          FROM fact_image_district f JOIN dim_image i USING (image_key)
-                         WHERE f.is_day_representative""").df()
+                         WHERE f.is_day_representative AND i.acquired >= CAST(? AS TIMESTAMPTZ)""", [since]).df()
     missing = rep["weather_cloud"].isna()
     say(f"- representative district-days: {len(rep):,}; weather missing (NULL): {int(missing.sum())}; "
         f"weather exactly 0 %: {int((rep['weather_cloud'] == 0).sum())} (0 is a value, not a missing one)")
@@ -317,8 +319,8 @@ def main():
         last_hour = pd.to_datetime(weather["hour_utc"], utc=True).max()
         miss_dates = sorted(set(pd.to_datetime(rep.loc[missing, "acquired"], utc=True).dt.date.astype(str)))
         say(f"- missing weather is on acquisition dates {miss_dates}; the weather table ends at {last_hour}. "
-            f"Reason (from the code): the extractor requests complete past UTC days only, so today's images get "
-            f"their weather on the next run")
+            f"Possible reasons (from the code): only complete past UTC days are requested, so today's images get "
+            f"their weather on the next run; or the value is outside 0-100 and sits in quarantine")
     cov = rep[(rep["day_coverage"] >= MIN_COVERAGE) & ~missing]
     img_clear, mod_clear = cov["day_cloud"] <= MAX_CLOUD, cov["weather_cloud"] <= MAX_CLOUD
     agree = pd.DataFrame({"image": ["clear", "clear", "cloudy", "cloudy"], "Open-Meteo": ["clear", "cloudy", "clear", "cloudy"],
@@ -337,7 +339,8 @@ def main():
 
     # ---------------------------------------------------------------- A7 window and answer
     say("## A7. Observation window and the answer")
-    dates = pd.to_datetime(con.execute("SELECT date FROM dim_date").df()["date"])
+    dates = pd.to_datetime(con.execute("SELECT date FROM dim_date WHERE date >= CAST(? AS TIMESTAMPTZ)::DATE",
+                                       [since]).df()["date"])
     months = sorted(dates.dt.strftime("%Y-%m").unique())
     first, last = dates.min(), dates.max()
     w_start, w_end = observation_window(runs)
@@ -348,7 +351,9 @@ def main():
         f"partial: {', '.join(f'{m} ({status[m]})' for m in months if status[m]) or 'none'}; complete: {', '.join(full)}")
     usable = con.execute("""SELECT d.district, dt.year_month, count(*) FILTER (WHERE f.is_usable_day) AS usable
                             FROM fact_image_district f JOIN dim_district d USING (district_key) JOIN dim_date dt USING (date_key)
-                            WHERE f.is_day_representative GROUP BY ALL""").df()
+                            JOIN dim_image i USING (image_key)
+                            WHERE f.is_day_representative AND i.acquired >= CAST(? AS TIMESTAMPTZ)
+                            GROUP BY ALL""", [since]).df()
     pivot = usable.pivot(index="district", columns="year_month", values="usable").fillna(0).astype(int)
     full_total = pivot[full].sum(axis=1).sort_values(ascending=False)
     say(f"- usable district-days, all months: {int(pivot.values.sum()):,}; complete months only: {int(full_total.sum()):,}")
