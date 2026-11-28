@@ -52,6 +52,12 @@ def boundaries(con, run_id):
 
 def load_weather(con, run_id, items, link, points):
     """Download only the weather hours that are still missing, then test the weather table."""
+    legacy_bad = database.remove_invalid_weather(con)
+    if not legacy_bad.empty:
+        _, quarantine, results = checks.check_weather_rows(legacy_bad, run_id)
+        checks.report(results, "weather_rows")
+        database.add_quarantine(con, quarantine)
+
     needed = joins.weather_hours_needed(items, link)
     have = con.execute("SELECT adm1_pcode, hour_utc FROM stg_weather WHERE cloud_cover IS NOT NULL").df()
     if not have.empty:
@@ -59,7 +65,13 @@ def load_weather(con, run_id, items, link, points):
         needed = needed.merge(have, how="left", indicator=True).query("_merge == 'left_only'")
     if not needed.empty:
         files = open_meteo.extract(run_id, points, needed["hour_utc"].min().date(), needed["hour_utc"].max().date())
-        database.upsert_weather(con, staging.parse_weather(files, run_id))
+        downloaded = staging.parse_weather(files, run_id)
+        clean, quarantine, results = checks.check_weather_rows(downloaded, run_id)
+        checks.report(results, "weather_rows")
+        database.add_quarantine(con, quarantine)           # bad rows are set aside before anything is saved
+        database.upsert_weather(con, clean)
+        log.info("row accounting, weather: %d rows downloaded = %d saved to staging + %d quarantined",
+                 len(downloaded), len(clean), len(quarantine))
     weather = con.execute("SELECT * FROM stg_weather").df()
     checks.report(checks.check_weather(weather), "weather")
     return weather
@@ -110,7 +122,8 @@ def run(start=None, end=None, run_id=None):
                                     checks.rule_quarantine(left_out, outside_ids, run_id))
         counts["items_left_out"] = len(left_out) + n_outside
         checks.report(checks.check_fact(fact, rows_before, districts, images, len(left_out), n_outside,
-                                        n_staging=len(all_items)), "fact")
+                                        n_staging=len(all_items),
+                                        quarantined_weather=database.quarantined_ids(con, "open_meteo")), "fact")
 
         district_table = districts.drop(columns="geometry").merge(
             link[["adm2_pcode", "adm1_pcode", "adm1_name"]], on="adm2_pcode", validate="one_to_one")
