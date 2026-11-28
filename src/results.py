@@ -100,6 +100,7 @@ QUERIES = {
 
 def read_tables(path=WAREHOUSE):
     with duckdb.connect(str(path), read_only=True) as con:
+        con.execute("SET TimeZone = 'UTC'")
         return {name: con.execute(sql).df() for name, sql in QUERIES.items()}
 
 

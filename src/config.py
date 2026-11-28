@@ -22,6 +22,7 @@ LEBANON_BBOX = [35.0, 33.0, 36.7, 34.7]
 PAGE_SIZE = 100
 BACKFILL_MONTHS = 6                   # first run: the last six months
 OVERLAP_DAYS = 2                      # re-read the last two days of the catalogue on every run
+MAX_PAGES = 1000                      # safety stop: a paging loop that never ends must not run forever (Week 3)
 
 # Source 2: Open-Meteo Historical Forecast API
 OPEN_METEO_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
