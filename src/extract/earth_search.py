@@ -91,7 +91,7 @@ def extract(run_id, start=None, end=None, session=None):
         data = r.json()
         page += 1
         path = out_dir / f"page_{page:03d}.json"
-        path.write_text(json.dumps(data))
+        path.write_bytes(r.content)
         manifest.record("earth_search", url, path, len(data.get("features", [])), run_id)
         for item in data.get("features", []):
             created = item["properties"].get("created")
