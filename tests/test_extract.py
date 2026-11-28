@@ -15,6 +15,10 @@ class FakeResponse:
     def json(self):
         return self.payload
 
+    @property
+    def content(self):
+        return json.dumps(self.payload, separators=(",", ":")).encode()
+
 
 class FakeSession:
     """Returns the given responses in order and remembers what was asked."""
@@ -60,7 +64,9 @@ def test_extract_saves_every_page_and_returns_latest_created(data_dir, monkeypat
     assert result["pages"] == 2 and result["items"] == 2
     assert result["watermark"] == "2026-11-02T09:00:00.5Z"
     assert session.calls[1][1]["next"] == "x"
-    assert len(list((data_dir["RAW"] / "earth_search" / "run1").glob("page_*.json"))) == 2
+    pages = sorted((data_dir["RAW"] / "earth_search" / "run1").glob("page_*.json"))
+    assert len(pages) == 2
+    assert pages[0].read_bytes() == json.dumps(page1, separators=(",", ":")).encode()
     assert not earth_search.WATERMARK_FILE.exists()      # saved by the pipeline only after loading
 
 
@@ -74,4 +80,5 @@ def test_open_meteo_one_request_per_month_for_all_points(data_dir, monkeypatch):
     params = session.calls[0][1]
     assert params["latitude"] == "33.9,34.4" and params["timezone"] == "UTC"
     assert (params["start_date"], params["end_date"]) == ("2026-09-20", "2026-09-30")
-    assert json.loads(files[0].read_text())["adm1_pcode"] == ["G1", "G2"]
+    assert files[0].read_bytes() == json.dumps([loc, loc], separators=(",", ":")).encode()
+    assert json.loads(open_meteo.points_file(files[0]).read_text()) == {"adm1_pcode": ["G1", "G2"]}

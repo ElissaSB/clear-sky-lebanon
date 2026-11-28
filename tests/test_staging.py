@@ -1,4 +1,6 @@
 """Staging: parsing the raw pages and loading them idempotently (upserts)."""
+import json
+
 from shapely.geometry import box
 
 from src.load import database
@@ -30,6 +32,22 @@ def test_loading_twice_gives_the_same_table(data_dir):
     database.upsert_weather(con, weather)
     database.upsert_weather(con, weather)
     assert con.execute("SELECT count(*) FROM stg_weather").fetchone()[0] == 8 * 48
+
+
+def test_raw_weather_response_uses_governorate_sidecar(data_dir):
+    out = data_dir["RAW"] / "open_meteo" / "r1"
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / "cloud_cover_2026-10.json"
+    locations = [{"latitude": 33.9, "longitude": 35.5,
+                  "hourly": {"time": ["2026-10-01T00:00"], "cloud_cover": [10]}}]
+    path.write_text(json.dumps(locations))
+    path.with_name(path.stem + ".points.json").write_text(json.dumps({"adm1_pcode": ["G1"]}))
+
+    weather = staging.parse_weather([path], "r1")
+
+    assert weather["adm1_pcode"].tolist() == ["G1"]
+    assert weather["cloud_cover"].tolist() == [10]
+    assert str(weather["hour_utc"].iloc[0]) == "2026-10-01 00:00:00+00:00"
 
 
 def test_older_version_does_not_overwrite_newer(data_dir):
