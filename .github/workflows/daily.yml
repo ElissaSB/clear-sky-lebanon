@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
       - name: Restore the data of the previous run
@@ -53,6 +53,9 @@ jobs:
       - name: Show the run log (start, end, rows, status)
         if: always()
         run: python -c "import duckdb; con = duckdb.connect('data/clear_sky.duckdb', read_only=True); con.sql('SELECT * FROM run_log ORDER BY started_utc DESC LIMIT 10').show()"
+      - name: Export the run log (kept as a file, in case the cache is ever lost)
+        if: always()
+        run: python -c "import duckdb; duckdb.connect('data/clear_sky.duckdb', read_only=True).sql('SELECT * FROM run_log ORDER BY started_utc').write_csv('run_log.csv')"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -60,3 +63,4 @@ jobs:
           path: |
             logs/pipeline.log
             results.json
+            run_log.csv
