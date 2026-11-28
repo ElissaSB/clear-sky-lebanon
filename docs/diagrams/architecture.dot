@@ -16,10 +16,11 @@ digraph G {
   subgraph cluster_stg { label="Staging"; fontname="Helvetica-Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f6fa"; color="#d6e0eb";
     S1 [label="stg_s2_items\nupsert by id"];
     S2 [label="stg_weather\nupsert by governorate + hour"];
-    S3 [label="26 districts (EPSG:32636)\ndistrict -> governorate link\n8 weather points"];
+    S3 [label="stg_cadastres (1,627 polygons,\nplaceholders flagged)\n26 districts (EPSG:32636)\ndistrict -> governorate link\n8 weather points"];
   }
-  T [label="Transform and test\nJoin 1: footprints x districts\nJoin 2: + weather, nearest UTC hour\nrules: coverage, cloud, delay\ndata tests: stop / quarantine / warn", fillcolor="#eef4fa"];
-  Q [label="quarantine\n(record, test, reason)"];
+  T [label="Transform and test\nJoin 1: footprints x districts\nJoin 2: + weather, nearest UTC hour\nrules: coverage, cloud, delay\ndata tests: stop / quarantine / warn\nrow accounting at every step", fillcolor="#eef4fa"];
+  V [label="Warehouse tests + volume tests\nin one transaction:\ncommit, or roll back", fillcolor="#eef4fa"];
+  Q [label="quarantine\n(record, test or rule, reason)"];
   subgraph cluster_wh { label="Warehouse: DuckDB star schema"; fontname="Helvetica-Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f6fa"; color="#d6e0eb";
     F  [label="fact_image_district", fillcolor="#cfe0f1"];
     D  [label="dim_date\ndim_district\ndim_image"];
@@ -29,7 +30,7 @@ digraph G {
   MG   [label="MongoDB s2_items_raw\naggregation (bonus)", shape=cylinder, style=filled, fillcolor="#ffffff"];
   ES -> RES -> S1; OM -> ROM -> S2; HDX -> RHDX -> S3; RHDX -> MAN [style=invis];
   S1 -> T; S2 -> T; S3 -> T;
-  T -> F; F -> D [dir=none]; T -> Q [style=dashed];
+  T -> V; V -> F; F -> D [dir=none]; T -> Q [style=dashed];
   F -> DASH; D -> DASH [style=invis]; RL -> DASH [style=dashed];
   RES -> MG [style=dashed];
 

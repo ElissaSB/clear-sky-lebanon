@@ -1,0 +1,52 @@
+digraph star {
+  rankdir=LR; nodesep=0.5; ranksep=0.9; splines=ortho;
+  node [shape=plain, fontname="Helvetica", fontsize=11];
+  edge [color="#4b5a6e", arrowhead=crow, arrowtail=none, dir=both, arrowsize=0.8];
+
+  fact [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="4" color="#2b6cb0">
+    <tr><td bgcolor="#cfe0f1" colspan="2"><b>fact_image_district</b></td></tr>
+    <tr><td align="left">image_key</td><td align="left"><i>FK  varchar</i></td></tr>
+    <tr><td align="left">district_key</td><td align="left"><i>FK  varchar</i></td></tr>
+    <tr><td align="left">date_key</td><td align="left"><i>FK  int</i></td></tr>
+    <tr><td align="left">item_coverage</td><td align="left"><i>share of the district covered by this item</i></td></tr>
+    <tr><td align="left">day_coverage</td><td align="left"><i>union of the day's items</i></td></tr>
+    <tr><td align="left">day_cloud</td><td align="left"><i>overlap counted once</i></td></tr>
+    <tr><td align="left">n_items_day</td><td align="left"><i>int</i></td></tr>
+    <tr><td align="left">is_day_representative</td><td align="left"><i>one per district and date</i></td></tr>
+    <tr><td align="left">is_usable_day</td><td align="left"><i>coverage &gt;= 0.5 and cloud &lt;= 20</i></td></tr>
+    <tr><td align="left">weather_cloud</td><td align="left"><i>Open-Meteo, nearest UTC hour</i></td></tr>
+    <tr><td align="left">weather_hour_utc</td><td align="left"><i>timestamptz</i></td></tr>
+    <tr><td bgcolor="#eef4fa" colspan="2" align="left"><i>grain: one Sentinel-2 item x one district it overlaps</i></td></tr>
+  </table>>];
+
+  dim_image [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="4" color="#8593a6">
+    <tr><td bgcolor="#eef4fa" colspan="2"><b>dim_image</b></td></tr>
+    <tr><td align="left">image_key</td><td align="left"><i>PK  Earth Search item id</i></td></tr>
+    <tr><td align="left">platform, tile</td><td align="left"><i>varchar</i></td></tr>
+    <tr><td align="left">acquired, created</td><td align="left"><i>timestamptz</i></td></tr>
+    <tr><td align="left">generation_time</td><td align="left"><i>timestamptz</i></td></tr>
+    <tr><td align="left">cloud_cover, nodata_pct</td><td align="left"><i>double</i></td></tr>
+    <tr><td align="left">delay_h</td><td align="left"><i>created - acquired</i></td></tr>
+    <tr><td align="left">processing_h</td><td align="left"><i>generation - acquired</i></td></tr>
+  </table>>];
+
+  dim_district [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="4" color="#8593a6">
+    <tr><td bgcolor="#eef4fa" colspan="2"><b>dim_district</b></td></tr>
+    <tr><td align="left">district_key</td><td align="left"><i>PK  adm2 pcode</i></td></tr>
+    <tr><td align="left">district</td><td align="left"><i>varchar</i></td></tr>
+    <tr><td align="left">governorate_code</td><td align="left"><i>varchar</i></td></tr>
+    <tr><td align="left">governorate</td><td align="left"><i>varchar</i></td></tr>
+    <tr><td align="left">area_km2</td><td align="left"><i>double, UTM 36N</i></td></tr>
+  </table>>];
+
+  dim_date [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="4" color="#8593a6">
+    <tr><td bgcolor="#eef4fa" colspan="2"><b>dim_date</b></td></tr>
+    <tr><td align="left">date_key</td><td align="left"><i>PK  YYYYMMDD</i></td></tr>
+    <tr><td align="left">date, year, month, day</td><td align="left"><i>calendar</i></td></tr>
+    <tr><td align="left">year_month, weekday</td><td align="left"><i>varchar</i></td></tr>
+    <tr><td align="left">is_weekend</td><td align="left"><i>bool</i></td></tr>
+    <tr><td bgcolor="#eef4fa" colspan="2" align="left"><i>complete calendar, first to last date</i></td></tr>
+  </table>>];
+
+  dim_image -> fact; dim_district -> fact; dim_date -> fact;
+}
