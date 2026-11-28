@@ -80,6 +80,19 @@ def upsert_weather(con, weather):
     return len(weather)
 
 
+def remove_invalid_weather(con):
+    """Remove and return out-of-range values left by an earlier pipeline version."""
+    invalid = con.execute("""
+        SELECT adm1_pcode, hour_utc, cloud_cover
+        FROM stg_weather
+        WHERE cloud_cover IS NOT NULL AND NOT (cloud_cover BETWEEN 0 AND 100)""").df()
+    if not invalid.empty:
+        con.execute("""
+            DELETE FROM stg_weather
+            WHERE cloud_cover IS NOT NULL AND NOT (cloud_cover BETWEEN 0 AND 100)""")
+    return invalid
+
+
 def add_quarantine(con, rows):
     """rows: DataFrame with run_id, source, record_id, check_name, reason.
 
