@@ -19,6 +19,8 @@ Join 1 (spatial): Sentinel-2 items x districts, in metres (UTM 36N).
 Join 2 (time): district -> governorate (spatial link table) -> Open-Meteo cloud cover of that
     governorate at the nearest UTC hour to the acquisition time.
 """
+import logging
+
 import geopandas as gpd
 import pandas as pd
 import shapely
@@ -26,6 +28,8 @@ from shapely import wkt
 from shapely.ops import polygonize, unary_union
 
 from src.config import CRS_LONLAT, CRS_METRIC, MAX_CLOUD, MAX_NODATA, MIN_COVERAGE, MIN_OVERLAP
+
+log = logging.getLogger(__name__)
 
 
 def items_to_geo(items):
@@ -83,7 +87,11 @@ def district_days(items, districts):
     pairs["piece_area"] = gpd.GeoSeries(pairs["piece"], crs=CRS_METRIC).area
     pairs["item_coverage"] = pairs["piece_area"] / pairs["district_area"]
     # a footprint that only grazes the border (< 0.1 % of the district, e.g. reprojection slivers) is not an overlap
+    n_pairs = len(pairs)
     pairs = pairs[pairs["item_coverage"] >= MIN_OVERLAP].copy()
+    if n_pairs > len(pairs):      # counted and logged, not silently dropped
+        log.info("Join 1: %d item-district overlaps below %.1f %% of the district ignored (border slivers); %d kept",
+                 n_pairs - len(pairs), MIN_OVERLAP * 100, len(pairs))
     pairs["acq_date"] = pairs["acquired"].dt.tz_convert("UTC").dt.date
 
     rows = []
@@ -115,12 +123,14 @@ def nearest_hour(times):
 
 def attach_weather(fact, link, weather):
     """Join 2. Add the governorate's model cloud cover at the nearest UTC hour (left join, same rows)."""
-    out = fact.merge(link[["adm2_pcode", "adm1_pcode"]], left_on="district_key", right_on="adm2_pcode", how="left")
+    # validate: stop if a key repeats on the right side (a repeated key would multiply the fact rows)
+    out = fact.merge(link[["adm2_pcode", "adm1_pcode"]], left_on="district_key", right_on="adm2_pcode", how="left",
+                     validate="many_to_one")
     out["weather_hour_utc"] = nearest_hour(out["acquired"])
     w = weather[["adm1_pcode", "hour_utc", "cloud_cover"]].rename(
         columns={"hour_utc": "weather_hour_utc", "cloud_cover": "weather_cloud"})
     w["weather_hour_utc"] = pd.to_datetime(w["weather_hour_utc"], utc=True)
-    out = out.merge(w, on=["adm1_pcode", "weather_hour_utc"], how="left")
+    out = out.merge(w, on=["adm1_pcode", "weather_hour_utc"], how="left", validate="many_to_one")
     return out.drop(columns=["adm2_pcode"])
 
 

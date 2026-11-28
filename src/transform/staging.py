@@ -34,8 +34,12 @@ def parse_items(run_id):
     for col in ["cloud_cover", "nodata_pct"]:
         items[col] = pd.to_numeric(items[col], errors="coerce")
     # the overlap window can return the same item on two pages: keep its most recent version
+    features_read = len(items)
     items = items.sort_values("updated").drop_duplicates("id", keep="last").reset_index(drop=True)
     items["loaded_run"] = run_id
+    # row accounting: the older copies are not lost silently, the pipeline reports how many were collapsed
+    items.attrs["features_read"] = features_read
+    items.attrs["duplicates_collapsed"] = features_read - len(items)
     return items
 
 
@@ -44,12 +48,7 @@ def parse_weather(files, run_id):
     frames = []
     for path in files:
         payload = json.loads(path.read_text())
-        if isinstance(payload, dict) and "locations" in payload:        # older files: codes stored inside
-            codes, locations = payload["adm1_pcode"], payload["locations"]
-        else:                                                           # raw response + codes file next to it
-            locations = payload if isinstance(payload, list) else [payload]
-            codes = json.loads(path.with_name(path.stem + ".points.json").read_text())["adm1_pcode"]
-        for code, loc in zip(codes, locations):
+        for code, loc in zip(payload["adm1_pcode"], payload["locations"]):
             df = pd.DataFrame({"hour_utc": loc["hourly"]["time"], "cloud_cover": loc["hourly"]["cloud_cover"]})
             df["adm1_pcode"] = code
             df["grid_lat"], df["grid_lon"] = loc.get("latitude"), loc.get("longitude")

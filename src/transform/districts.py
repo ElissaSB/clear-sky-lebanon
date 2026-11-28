@@ -8,6 +8,7 @@ import logging
 
 import geopandas as gpd
 import pandas as pd
+import pyogrio
 
 from src.config import CRS_LONLAT, CRS_METRIC, HDX_SHP_NAME, PROCESSED, RAW
 
@@ -19,12 +20,41 @@ def read_layer(name):
     return gpd.read_file(f"zip://{RAW / HDX_SHP_NAME}!{name}.shp")
 
 
+PLACEHOLDER_REASON = "placeholder polygon (code 0, name 'Conflict'), not a cadastre"
+CADASTRE_COLUMNS = ["adm3_pcode", "adm3_name", "adm2_pcode", "adm2_name", "adm1_pcode", "adm1_name", "area_sqkm"]
+
+
+def placeholder_mask(cadastres):
+    """True for the placeholder polygons (code '0' or name 'Conflict')."""
+    return (cadastres["adm3_pcode"].astype(str) == "0") | (cadastres["adm3_name"] == "Conflict")
+
+
 def split_placeholders(cadastres):
     """Separate the real cadastres from the placeholder polygons (code '0', name 'Conflict')."""
-    is_placeholder = (cadastres["adm3_pcode"].astype(str) == "0") | (cadastres["adm3_name"] == "Conflict")
+    is_placeholder = placeholder_mask(cadastres)
     quarantine = cadastres[is_placeholder].copy()
-    quarantine["reason"] = "placeholder polygon (code 0, name 'Conflict'), not a cadastre"
+    quarantine["reason"] = PLACEHOLDER_REASON
     return cadastres[~is_placeholder].copy(), quarantine
+
+
+def read_attributes(name):
+    """The attribute table of one layer of the raw HDX zip, without the geometry (fast)."""
+    return pyogrio.read_dataframe(f"zip://{RAW / HDX_SHP_NAME}!{name}.shp", read_geometry=False)
+
+
+def cadastre_table(cadastres):
+    """Staging table of source 3: one row per HDX cadastre polygon (same grain as the layer), no geometry.
+
+    Placeholder polygons are flagged (is_valid = False, with the reason), not deleted: they go to the
+    quarantine table and the row counts add up (1,627 rows = real cadastres + placeholders).
+    """
+    flagged = placeholder_mask(cadastres).to_numpy()
+    table = pd.DataFrame({col: (cadastres[col].to_numpy() if col in cadastres else None) for col in CADASTRE_COLUMNS})
+    table["adm3_pcode"] = table["adm3_pcode"].astype(str)
+    table["area_sqkm"] = pd.to_numeric(table["area_sqkm"], errors="coerce")
+    table["is_valid"] = ~flagged
+    table["reason"] = [PLACEHOLDER_REASON if f else None for f in flagged]
+    return table
 
 
 def build_districts(cadastres):
