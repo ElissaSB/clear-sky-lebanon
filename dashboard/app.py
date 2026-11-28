@@ -21,7 +21,7 @@ from dash import Dash, Input, Output, State, dash_table, dcc, html, no_update
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.config import MAX_CLOUD, MAX_NODATA, MIN_COVERAGE, PROCESSED, WAREHOUSE  # noqa: E402
-from src.results import first_full_day, month_status, observation_window  # noqa: E402
+from src.results import first_full_day, month_status, observation_window, since_text  # noqa: E402
 
 CREDIT = ("Contains modified Copernicus Sentinel data 2026 (Element 84 Earth Search) · "
           "Weather: Open-Meteo.com, CC BY 4.0 · Boundaries: OCHA / CDR via HDX, CC BY-IGO")
@@ -40,22 +40,25 @@ SOURCE_NAMES = {"hdx": "boundary polygons", "earth_search": "satellite items", "
 def load():
     with duckdb.connect(str(WAREHOUSE), read_only=True) as con:
         con.execute("SET TimeZone = 'UTC'")
+        runs = con.execute("""
+            SELECT run_id, mode, status, started_utc,
+                   strftime(started_utc, '%Y-%m-%d %H:%M') AS started,
+                   CAST(round(epoch(ended_utc) - epoch(started_utc)) AS INTEGER) AS seconds,
+                   items_extracted, fact_rows, quarantined, message
+            FROM run_log ORDER BY started_utc DESC""").df()
+        since = since_text(observation_window(runs)[0])        # the question: the last six months
         days = con.execute("""
             SELECT f.district_key, d.district, d.governorate, dt.date, dt.year_month,
                    f.day_coverage, f.day_cloud, f.weather_cloud, f.n_items_day, i.platform
             FROM fact_image_district f
             JOIN dim_district d USING (district_key) JOIN dim_date dt USING (date_key)
             JOIN dim_image i USING (image_key)
-            WHERE f.is_day_representative""").df()
+            WHERE f.is_day_representative AND i.acquired >= CAST(? AS TIMESTAMPTZ)""", [since]).df()
         images = con.execute("""SELECT image_key, platform, tile, acquired, created, generation_time, delay_h,
-                                       processing_h, strftime(acquired, '%Y-%m') AS year_month FROM dim_image""").df()
+                                       processing_h, strftime(acquired, '%Y-%m') AS year_month FROM dim_image
+                                WHERE acquired >= CAST(? AS TIMESTAMPTZ)""", [since]).df()
         districts = con.execute("SELECT district_key, district, governorate, area_km2 FROM dim_district "
                                 "ORDER BY district").df()
-        runs = con.execute("""SELECT run_id, mode, status, started_utc,
-                                     strftime(started_utc, '%Y-%m-%d %H:%M') AS started,
-                                     CAST(round(epoch(ended_utc) - epoch(started_utc)) AS INTEGER) AS seconds,
-                                     items_extracted, fact_rows, quarantined, message
-                              FROM run_log ORDER BY started_utc DESC""").df()
         quarantine = con.execute("SELECT source, check_name, reason, count(*) AS rows FROM quarantine "
                                  "GROUP BY ALL ORDER BY rows DESC").df()
         n_staging = con.execute("SELECT count(*) FROM stg_s2_items").fetchone()[0]
@@ -304,7 +307,8 @@ weather_page = [
              "it does not show that either source is wrong."),
     footnote(f"Missing weather ({len(NO_WEATHER)} district-days, "
              f"{', '.join(sorted(NO_WEATHER['date'].dt.strftime('%d %b').unique()))}) is left out, never counted as 0 %: "
-             f"the pipeline asks only for complete past UTC days, so the next run fills it." if len(NO_WEATHER) else ""),
+             f"it is either not published yet (only complete past UTC days are requested) or its value is in "
+             f"quarantine. The next run asks for it again." if len(NO_WEATHER) else ""),
 ]
 
 health_page = [
