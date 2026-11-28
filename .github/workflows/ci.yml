@@ -31,6 +31,8 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Pipeline on five recent days (real sources)
         run: python run_pipeline.py --start "$(date -u -d '7 days ago' +%F)" --end "$(date -u -d '3 days ago' +%F)"
+      - name: Profile the raw sources
+        run: python -m src.transform.profile --out profile.md
       - name: Show the run log
         if: always()
         run: python -c "import duckdb; con = duckdb.connect('/tmp/clear_sky_ci/clear_sky.duckdb', read_only=True); con.sql('SELECT * FROM run_log').show()"
@@ -38,4 +40,6 @@ jobs:
         if: always()
         with:
           name: ci-pipeline-log
-          path: logs/pipeline.log
+          path: |
+            logs/pipeline.log
+            profile.md
