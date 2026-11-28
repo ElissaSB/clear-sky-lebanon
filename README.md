@@ -134,9 +134,7 @@ Screenshots from the real warehouse: `docs/screenshots/`.
 
 ## Documents
 
-`docs/Clear_Sky_Lebanon_Report.pdf` (report), `docs/Clear_Sky_Lebanon_Slides.pdf` (presentation),
-`docs/PRESENTATION_PLAN.md` (timing and demo script), `docs/VERIFICATION.md` (what was checked and how),
-`docs/CONTRIBUTIONS.md` (who did what, and the use of an AI assistant).
+`docs/diagrams/` (architecture and star schema) and `docs/screenshots/` (dashboard pages).
 
 ## Credits
 
