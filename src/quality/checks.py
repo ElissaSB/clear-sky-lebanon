@@ -15,6 +15,10 @@ from src.config import N_DISTRICTS, N_GOVERNORATES
 
 log = logging.getLogger(__name__)
 
+# Items that are valid records but are not used by the answer are set aside by a rule (never silently dropped)
+RULE_NODATA = "rule: almost-empty item (nodata >= 95 %)"
+RULE_OUTSIDE = "rule: footprint touches no Lebanese district"
+
 
 def _quarantine_rows(bad, reason, check_name, run_id):
     return pd.DataFrame({"run_id": run_id, "source": "earth_search", "record_id": bad["id"].astype(str),
@@ -55,6 +59,27 @@ def check_items(items, run_id):
     return items[~bad_any].copy(), pd.concat(quarantine, ignore_index=True), results
 
 
+def rule_quarantine(left_out, outside_ids, run_id):
+    """Quarantine rows for the items that the business rules leave out of the star schema, with the reason."""
+    rows = [_quarantine_rows(left_out, "s2:nodata_pixel_percentage is 95 % or more: the item is almost empty",
+                             RULE_NODATA, run_id),
+            _quarantine_rows(pd.DataFrame({"id": list(outside_ids)}),
+                             "footprint is inside the search box but overlaps none of the 26 districts (outside Lebanon)",
+                             RULE_OUTSIDE, run_id)]
+    return pd.concat(rows, ignore_index=True)
+
+
+def check_volume(staged_before, staged_after, fact_before, fact_after, n_extracted, incremental):
+    """Guards against a quiet failure: the run succeeds, but the warehouse suddenly holds much less."""
+    shrink_limit = 0.9
+    return [
+        ("staging did not shrink", "stop", staged_after >= (staged_before or 0), f"{staged_before or 0} -> {staged_after} items"),
+        ("star schema kept at least 90 % of its previous rows", "stop",
+         fact_before is None or fact_after >= shrink_limit * fact_before, f"{fact_before} -> {fact_after} rows"),
+        ("incremental run read at least one item", "warn", (not incremental) or n_extracted > 0, f"{n_extracted} items"),
+    ]
+
+
 def check_weather(weather):
     """Weather tests on the whole weather staging table."""
     return [
@@ -67,7 +92,7 @@ def check_weather(weather):
     ]
 
 
-def check_fact(fact, rows_before_weather, districts, images, n_left_out, n_outside, now=None):
+def check_fact(fact, rows_before_weather, districts, images, n_left_out, n_outside, now=None, n_staging=None):
     """Tests on the joined table, before the star schema is written."""
     now = now or datetime.now(timezone.utc)
     reps = fact[fact["is_day_representative"]]
@@ -90,8 +115,11 @@ def check_fact(fact, rows_before_weather, districts, images, n_left_out, n_outsi
          bool(fact["item_coverage"].between(0, 1.0001).all() and fact["day_coverage"].between(0, 1.0001).all()), ""),
         ("districts with at least one image", "warn", reps["district_key"].nunique() == N_DISTRICTS,
          f"{reps['district_key'].nunique()} of {N_DISTRICTS}"),
-        ("almost-empty items left out (nodata >= 95 %)", "warn", True, f"{n_left_out} items"),
-        ("items in the bbox that touch no district", "warn", True, f"{n_outside} items (outside Lebanon)"),
+        ("almost-empty items left out (nodata >= 95 %)", "warn", True, f"{n_left_out} items, in quarantine"),
+        ("items in the bbox that touch no district", "warn", True, f"{n_outside} items (outside Lebanon), in quarantine"),
+        ("row accounting: staging items = images in the star schema + items left out", "stop",
+         n_staging is None or n_staging == len(images) + n_left_out + n_outside,
+         f"{n_staging} = {len(images)} + {n_left_out} + {n_outside}"),
     ]
 
 

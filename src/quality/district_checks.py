@@ -28,6 +28,21 @@ def check_districts(districts, link, official_admin2):
     return results
 
 
+def check_cadastres(cadastres, districts):
+    """Tests on the staging table of the cadastres (source 3)."""
+    valid = cadastres[cadastres["is_valid"]]
+    n_placeholders = int((~cadastres["is_valid"]).sum())
+    return [
+        ("every real cadastre has a district code", "stop", bool(valid["adm2_pcode"].notna().all()),
+         f"{int(valid['adm2_pcode'].isna().sum())} without"),
+        ("relationships: every real cadastre belongs to one of the 26 districts", "stop",
+         set(valid["adm2_pcode"]) <= set(districts["adm2_pcode"]) and len(districts) == N_DISTRICTS, ""),
+        ("real cadastre codes unique", "warn", bool(valid["adm3_pcode"].is_unique), ""),
+        ("placeholder polygons set aside, not deleted", "warn", n_placeholders == len(cadastres) - len(valid),
+         f"{n_placeholders} of {len(cadastres)} rows"),
+    ]
+
+
 def report(results):
     """Log the results and stop the pipeline if a 'stop' test failed."""
     from src.quality.checks import report as log_report
