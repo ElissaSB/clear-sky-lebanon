@@ -1,4 +1,4 @@
-"""Calls every dashboard callback with every month, every district and several cloud limits.
+"""Calls every dashboard callback with every month, every district and every cloud limit the dashboard offers.
 
     python scripts/check_dashboard.py      # after run_pipeline.py; exits with an error if anything fails
 """
@@ -9,7 +9,8 @@ from pathlib import Path
 ns = runpy.run_path(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py"), run_name="dashboard")
 months, districts = ns["MONTHS"], list(ns["NAMES"].index)
 calls = 0
-for cloud in (0, 20, 50, 100):
+limits = ns["CLOUD_CHOICES"]                      # the buttons on the dashboard (10, 20, 30, 50 %)
+for cloud in limits:
     out = ns["overview"](cloud)
     assert len(out) == 18 and all(o is not None for o in out)
     out = ns["weather"](cloud)
@@ -25,7 +26,7 @@ for cloud in (0, 20, 50, 100):
         calls += 1
 assert ns["pick_district"]({"points": [{"location": districts[-1]}]}, districts[0]) == districts[-1]
 assert len(ns["fixed_numbers"]("overview")) == 16
-print(f"OK: {calls} callback calls, {len(months)} months ({', '.join(ns['LABEL'][m] for m in months)}), "
+print(f"OK: {calls} callback calls, cloud limits {limits}, {len(months)} months ({', '.join(ns['LABEL'][m] for m in months)}), "
       f"{len(districts)} districts; partial months: {ns['PARTIAL_TEXT'] or 'none'}; "
       f"district-days without weather: {len(ns['NO_WEATHER'])}")
 sys.exit(0)
