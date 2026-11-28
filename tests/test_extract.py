@@ -15,10 +15,6 @@ class FakeResponse:
     def json(self):
         return self.payload
 
-    @property
-    def content(self):
-        return json.dumps(self.payload).encode()
-
 
 class FakeSession:
     """Returns the given responses in order and remembers what was asked."""
@@ -78,5 +74,4 @@ def test_open_meteo_one_request_per_month_for_all_points(data_dir, monkeypatch):
     params = session.calls[0][1]
     assert params["latitude"] == "33.9,34.4" and params["timezone"] == "UTC"
     assert (params["start_date"], params["end_date"]) == ("2026-09-20", "2026-09-30")
-    assert json.loads(files[0].read_text()) == [loc, loc]                      # raw body, unchanged
-    assert json.loads(open_meteo.points_file(files[0]).read_text())["adm1_pcode"] == ["G1", "G2"]
+    assert json.loads(files[0].read_text())["adm1_pcode"] == ["G1", "G2"]
