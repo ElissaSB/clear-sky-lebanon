@@ -80,10 +80,33 @@ def check_volume(staged_before, staged_after, fact_before, fact_after, n_extract
     ]
 
 
+def weather_record_ids(codes, hours):
+    """The id of a weather row, as written in the quarantine table: governorate code and UTC hour."""
+    return codes.astype(str) + " " + hours.dt.strftime("%Y-%m-%dT%H:%MZ")
+
+
+def check_weather_rows(weather, run_id):
+    """Row tests on the downloaded weather, BEFORE it is saved. Returns (clean rows, quarantine rows, results).
+
+    A value outside 0-100 never reaches staging, so a later run asks for that hour again.
+    An empty value is not an error here: it means "not published" and stays missing.
+    """
+    name = "weather cloud cover between 0 and 100"
+    bad = weather["cloud_cover"].notna() & ~weather["cloud_cover"].between(0, 100)
+    wrong = weather[bad]
+    quarantine = pd.DataFrame({
+        "run_id": run_id, "source": "open_meteo",
+        "record_id": weather_record_ids(wrong["adm1_pcode"], wrong["hour_utc"]),
+        "check_name": name,
+        "reason": [f"cloud_cover {value:g} is outside 0-100" for value in wrong["cloud_cover"]]})
+    results = [(name, "quarantine", not bad.any(), f"{int(bad.sum())} quarantined")]
+    return weather[~bad].copy(), quarantine, results
+
+
 def check_weather(weather):
     """Weather tests on the whole weather staging table."""
     return [
-        ("weather cloud cover between 0 and 100", "stop",
+        ("staging weather holds no value outside 0-100", "stop",
          bool(weather["cloud_cover"].dropna().between(0, 100).all()), ""),
         ("one weather row per governorate and hour", "stop",
          not weather.duplicated(["adm1_pcode", "hour_utc"]).any(), ""),
@@ -92,19 +115,26 @@ def check_weather(weather):
     ]
 
 
-def check_fact(fact, rows_before_weather, districts, images, n_left_out, n_outside, now=None, n_staging=None):
+def check_fact(fact, rows_before_weather, districts, images, n_left_out, n_outside, now=None, n_staging=None,
+               quarantined_weather=()):
     """Tests on the joined table, before the star schema is written."""
     now = now or datetime.now(timezone.utc)
     reps = fact[fact["is_day_representative"]]
     missing = fact["weather_cloud"].isna()
     recent = fact["acquired"] >= pd.Timestamp(now - timedelta(days=2))      # weather not published yet
+    held = pd.Series(False, index=fact.index)                                # missing because it is in quarantine
+    if quarantined_weather:
+        ids = weather_record_ids(fact["adm1_pcode"], fact["weather_hour_utc"])
+        held = missing & ids.isin(set(quarantined_weather))
     return [
         ("join 2 kept every row", "stop", len(fact) == rows_before_weather,
          f"{rows_before_weather} -> {len(fact)} rows"),
-        ("every image finds its weather row (older than 2 days)", "stop", not (missing & ~recent).any(),
-         f"{int((missing & ~recent).sum())} missing"),
-        ("recent images still without weather", "warn", not (missing & recent).any(),
-         f"{int((missing & recent).sum())} rows, filled on the next run"),
+        ("every image finds its weather row (older than 2 days, unless quarantined)", "stop",
+         not (missing & ~recent & ~held).any(), f"{int((missing & ~recent & ~held).sum())} missing"),
+        ("recent images still without weather", "warn", not (missing & recent & ~held).any(),
+         f"{int((missing & recent & ~held).sum())} rows, filled on the next run"),
+        ("images whose weather value is in quarantine", "warn", not held.any(),
+         f"{int(held.sum())} rows, weather left empty"),
         ("one representative image per district and date", "stop",
          bool((fact.groupby(["district_key", "acq_date"])["is_day_representative"].sum() == 1).all()), ""),
         ("no duplicate image-district rows", "stop", not fact.duplicated(["image_key", "district_key"]).any(), ""),
