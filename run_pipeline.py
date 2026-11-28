@@ -3,19 +3,20 @@
     python run_pipeline.py                                   # backfill (first run) or incremental (next runs)
     python run_pipeline.py --start 2026-10-01 --end 2026-10-31   # one period only (pilot month)
 
-Order: boundaries -> Earth Search -> staging + item tests -> Open-Meteo -> joins + rules ->
-fact tests -> star schema. Every run is written to the run_log table (start, end, rows, status).
+Order: boundaries (staging + tests) -> Earth Search -> staging + item tests -> Open-Meteo -> joins + rules ->
+fact tests -> star schema (one transaction: warehouse tests, volume tests, commit). Every run is written to the run_log table (start, end, rows, status).
 """
 import argparse
 import logging
 from datetime import datetime, timezone
 
+import duckdb
 import pandas as pd
 
 from src.config import LOGS, PROCESSED
 from src.extract import earth_search, hdx, open_meteo
 from src.load import database
-from src.quality import checks, district_checks
+from src.quality import checks, district_checks, warehouse_checks
 from src.transform import districts as district_step
 from src.transform import joins, staging
 
@@ -29,22 +30,30 @@ def setup_logging():
 
 
 def boundaries(con, run_id):
-    """HDX zip -> 26 districts + governorate link + weather points, tested."""
+    """HDX zip -> staging table of the cadastres, 26 districts + governorate link + weather points, all tested."""
     hdx.download(run_id)
-    districts, link, points, placeholders = district_step.load_or_build()
+    districts, link, points, _ = district_step.load_or_build()
     official = district_step.read_layer("lbn_admin2")
     district_checks.report(district_checks.check_districts(districts, link, official))   # tested on every run
-    if placeholders is not None:                                                         # only when (re)built
-        database.add_quarantine(con, pd.DataFrame({
-            "run_id": run_id, "source": "hdx", "record_id": placeholders["adm3_pcode"].astype(str),
-            "check_name": "real cadastre", "reason": placeholders["reason"]}))
+
+    # staging table of source 3: one row per HDX polygon, placeholders flagged and set aside (never deleted)
+    cadastres = district_step.cadastre_table(district_step.read_attributes("lbn_admin3"))
+    district_checks.report(district_checks.check_cadastres(cadastres, districts))
+    database.replace_cadastres(con, cadastres, run_id)
+    bad = cadastres[~cadastres["is_valid"]]
+    database.replace_quarantine(con, "hdx", ["real cadastre"], pd.DataFrame({
+        "run_id": run_id, "source": "hdx",
+        "record_id": bad["adm3_pcode"].astype(str) + "-row" + bad.index.astype(str),   # every placeholder has code 0
+        "check_name": "real cadastre", "reason": bad["reason"]}))
+    log.info("row accounting, boundaries: %d HDX polygons = %d real cadastres + %d placeholders in quarantine",
+             len(cadastres), int(cadastres["is_valid"].sum()), len(bad))
     return districts, link, points
 
 
 def load_weather(con, run_id, items, link, points):
     """Download only the weather hours that are still missing, then test the weather table."""
     needed = joins.weather_hours_needed(items, link)
-    have = con.execute("SELECT adm1_pcode, hour_utc FROM stg_weather").df()
+    have = con.execute("SELECT adm1_pcode, hour_utc FROM stg_weather WHERE cloud_cover IS NOT NULL").df()
     if not have.empty:
         have["hour_utc"] = pd.to_datetime(have["hour_utc"], utc=True)
         needed = needed.merge(have, how="left", indicator=True).query("_merge == 'left_only'")
@@ -65,6 +74,8 @@ def run(start=None, end=None, run_id=None):
     counts = {}
     try:
         districts, link, points = boundaries(con, run_id)
+        staged_before = database.count_rows(con, "stg_s2_items") or 0       # for the volume tests
+        fact_before = database.count_rows(con, "fact_image_district")
 
         # Earth Search: raw pages -> staging (tested; bad rows to quarantine; upsert by id)
         result = earth_search.extract(run_id, start, end)
@@ -73,9 +84,11 @@ def run(start=None, end=None, run_id=None):
         checks.report(results, "items")
         counts["quarantined"] = database.add_quarantine(con, quarantine)
         database.upsert_items(con, clean)
+        counts["items_loaded"] = len(clean)
         if result["incremental"] and result["watermark"]:
             earth_search.save_watermark(result["watermark"], run_id)   # only once the items are loaded
         counts["items"] = result["items"]
+        staged_after = database.count_rows(con, "stg_s2_items")
 
         # Everything in staging is re-joined, so late or updated items fix earlier months too
         all_items = con.execute("SELECT * FROM stg_s2_items").df()
@@ -90,21 +103,50 @@ def run(start=None, end=None, run_id=None):
         rows_before = len(fact)
         fact = joins.attach_weather(fact, link, weather)
         images = joins.image_table(kept[kept["id"].isin(fact["image_key"])])
-        n_outside = int((~kept["id"].isin(fact["image_key"])).sum())
-        checks.report(checks.check_fact(fact, rows_before, districts, images, len(left_out), n_outside), "fact")
+        outside_ids = kept.loc[~kept["id"].isin(fact["image_key"]), "id"]
+        n_outside = len(outside_ids)
+        # items that the rules leave out are set aside with their reason, so every row can be accounted for
+        database.replace_quarantine(con, "earth_search", [checks.RULE_NODATA, checks.RULE_OUTSIDE],
+                                    checks.rule_quarantine(left_out, outside_ids, run_id))
+        counts["items_left_out"] = len(left_out) + n_outside
+        checks.report(checks.check_fact(fact, rows_before, districts, images, len(left_out), n_outside,
+                                        n_staging=len(all_items)), "fact")
 
         district_table = districts.drop(columns="geometry").merge(
-            link[["adm2_pcode", "adm1_pcode", "adm1_name"]], on="adm2_pcode")
-        counts["fact_rows"] = database.build_star_schema(con, pd.DataFrame(district_table), images, fact)
+            link[["adm2_pcode", "adm1_pcode", "adm1_name"]], on="adm2_pcode", validate="one_to_one")
+        # The star schema is rebuilt inside a transaction: if a test on the loaded tables fails, everything is
+        # rolled back and the warehouse keeps its previous (correct) tables.
+        con.execute("BEGIN TRANSACTION")
+        try:
+            counts["fact_rows"] = database.build_star_schema(con, pd.DataFrame(district_table), images, fact)
+            checks.report(warehouse_checks.check_warehouse(con), "warehouse")
+            checks.report(checks.check_volume(staged_before, staged_after, fact_before, counts["fact_rows"],
+                                              result["items"], result["incremental"]), "volume")
+            con.execute("COMMIT")
+        except BaseException:
+            try:
+                con.execute("ROLLBACK")
+            except duckdb.Error:
+                pass
+            raise
         usable = con.execute("SELECT count(*) FROM fact_image_district WHERE is_day_representative "
                              "AND is_usable_day").fetchone()[0]
+        log.info("row accounting, items: %d features read = %d distinct + %d older copies collapsed",
+                 items.attrs.get("features_read", result["items"]), len(items), items.attrs.get("duplicates_collapsed", 0))
+        log.info("row accounting, items: %d distinct = %d loaded into staging + %d quarantined by the item tests",
+                 len(items), len(clean), len(items) - len(clean))
+        log.info("row accounting, staging: %d items = %d in the star schema + %d left out by rules "
+                 "(%d almost empty, %d outside Lebanon), all in quarantine with the reason",
+                 len(all_items), len(images), counts["items_left_out"], len(left_out), n_outside)
         log.info("star schema: %d fact rows, %d usable district-days", counts["fact_rows"], usable)
         database.end_run(con, run_id, datetime.now(timezone.utc), "success", "", counts.get("items"),
-                         counts.get("fact_rows"), counts.get("quarantined"))
+                         counts.get("fact_rows"), counts.get("quarantined"), counts.get("items_loaded"),
+                         counts.get("items_left_out"))
     except BaseException as error:          # also SystemExit from a failed 'stop' test
         log.error("run %s failed: %s", run_id, error)
         database.end_run(con, run_id, datetime.now(timezone.utc), "failed", str(error)[:500],
-                         counts.get("items"), counts.get("fact_rows"), counts.get("quarantined"))
+                         counts.get("items"), counts.get("fact_rows"), counts.get("quarantined"),
+                         counts.get("items_loaded"), counts.get("items_left_out"))
         raise
     finally:
         con.close()
