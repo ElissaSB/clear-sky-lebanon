@@ -1,5 +1,9 @@
 # Scheduling: the pipeline runs every day and only reads what Earth Search indexed since the last run.
-# The data folder (DuckDB file, watermark, raw files) is kept between runs with the Actions cache.
+# Runners are new machines each time, so the data folder (DuckDB file, watermark, raw files) is kept between
+# runs with the Actions cache: restored at the start, saved at the end under a new key (the newest key wins).
+# Saving after a failed run is safe: the star schema is loaded in one transaction (rolled back on failure) and
+# the watermark only moves after the commit, so the next run reads the same items again. The run_log row of a
+# failed run is kept too. Only one run at a time (concurrency), so two runs never write the same state.
 name: Daily pipeline
 
 on:
@@ -52,7 +56,9 @@ jobs:
           key: pipeline-data-${{ github.run_id }}
       - name: Show the run log (start, end, rows, status)
         if: always()
-        run: python -c "import duckdb; con = duckdb.connect('data/clear_sky.duckdb', read_only=True); con.sql('SELECT * FROM run_log ORDER BY started_utc DESC LIMIT 10').show()"
+        run: |
+          echo "event: ${{ github.event_name }}"      # schedule = automatic run, workflow_dispatch = by hand
+          python -c "import duckdb; con = duckdb.connect('data/clear_sky.duckdb', read_only=True); con.sql('SELECT * FROM run_log ORDER BY started_utc DESC LIMIT 10').show()"
       - name: Export the run log (kept as a file, in case the cache is ever lost)
         if: always()
         run: python -c "import duckdb; duckdb.connect('data/clear_sky.duckdb', read_only=True).sql('SELECT * FROM run_log ORDER BY started_utc').write_csv('run_log.csv')"
