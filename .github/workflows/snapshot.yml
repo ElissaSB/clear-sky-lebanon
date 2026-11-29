@@ -1,0 +1,33 @@
+# Data snapshot: runs the fixed observation window on the live sources and keeps the data folder
+# (raw responses, manifest, warehouse) as a downloadable artifact for offline checks.
+name: Data snapshot
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "First acquisition date YYYY-MM-DD"
+        default: "2026-05-19"
+      end:
+        description: "Last acquisition date YYYY-MM-DD"
+        default: "2026-11-20"
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Pipeline on the fixed window (live sources)
+        run: python run_pipeline.py --start "${{ inputs.start }}" --end "${{ inputs.end }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: data-snapshot
+          path: |
+            data
+            logs/pipeline.log
