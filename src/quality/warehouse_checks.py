@@ -28,6 +28,14 @@ VIOLATIONS = {
     "no negative catalogue delay": "SELECT count(*) FROM dim_image WHERE delay_h < 0",
     "date dimension is a complete calendar": """
         SELECT (SELECT max(date) - min(date) + 1 FROM dim_date) - (SELECT count(*) FROM dim_date)""",
+    "date dimension spans exactly the observation window": """
+        SELECT (SELECT count(*) FROM analysis_window w WHERE (SELECT min(date) FROM dim_date) <> w.first_day
+                                                        OR (SELECT max(date) FROM dim_date) <> w.last_day)""",
+    "a usable district-day is a covered one": """
+        SELECT count(*) FROM fact_image_district WHERE is_usable_day AND NOT is_covered_day""",
+    "weather cloud cover in the fact table between 0 and 100": """
+        SELECT count(*) FROM fact_image_district WHERE weather_cloud IS NOT NULL
+                                                 AND NOT (weather_cloud BETWEEN 0 AND 100)""",
 }
 
 

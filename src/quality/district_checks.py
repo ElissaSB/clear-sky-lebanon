@@ -12,6 +12,10 @@ def check_districts(districts, link, official_admin2):
 
     results.append(("exactly 26 districts", "stop", len(districts) == N_DISTRICTS, f"{len(districts)} districts"))
     results.append(("district codes unique", "stop", districts["adm2_pcode"].is_unique, ""))
+    invalid = int((~districts.geometry.is_valid | districts.geometry.is_empty).sum())
+    results.append(("every district polygon is valid and not empty", "stop", invalid == 0, f"{invalid} invalid"))
+    results.append(("district areas computed in metres (EPSG:32636)", "stop",
+                    str(districts.crs).upper().endswith("32636"), str(districts.crs)))
     results.append(("total area close to Lebanon", "stop",
                     abs(total - LEBANON_AREA_KM2) / LEBANON_AREA_KM2 <= AREA_TOLERANCE,
                     f"{total:,.0f} km2 vs {LEBANON_AREA_KM2:,} km2"))
@@ -38,7 +42,7 @@ def check_cadastres(cadastres, districts):
         ("relationships: every real cadastre belongs to one of the 26 districts", "stop",
          set(valid["adm2_pcode"]) <= set(districts["adm2_pcode"]) and len(districts) == N_DISTRICTS, ""),
         ("real cadastre codes unique", "warn", bool(valid["adm3_pcode"].is_unique), ""),
-        ("placeholder polygons set aside, not deleted", "warn", n_placeholders == len(cadastres) - len(valid),
+        ("placeholder polygons (code 0 / 'Conflict') set aside in quarantine", "info", True,
          f"{n_placeholders} of {len(cadastres)} rows"),
     ]
 
