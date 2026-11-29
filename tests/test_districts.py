@@ -44,3 +44,18 @@ def test_link_uses_largest_overlap_not_codes():
     assert link.loc["D1", "adm1_pcode"] == "G1"
     assert link.loc["D2", "adm1_pcode"] == "G2"          # D2 touches G1 a little, but most of it is in G2
     assert link.index.is_unique
+
+
+def test_metre_crs_check_passes_after_parquet_round_trip(tmp_path):
+    # The second run reads districts.parquet; its CRS must still pass the metres test.
+    from src.quality.district_checks import check_districts
+    real, _ = split_placeholders(make_cadastres())
+    districts = build_districts(real)
+    districts.to_parquet(tmp_path / "districts.parquet")
+    back = gpd.read_parquet(tmp_path / "districts.parquet")
+    governorates = gpd.GeoDataFrame([
+        {"adm1_pcode": "G1", "adm1_name": "North", "geometry": box(34.9, 32.9, 35.5, 33.2)},
+    ], crs="EPSG:4326")
+    link = link_to_governorates(back, governorates)
+    results = {name: passed for name, _, passed, _ in check_districts(back, link, back)}
+    assert results["district areas computed in metres (EPSG:32636)"]

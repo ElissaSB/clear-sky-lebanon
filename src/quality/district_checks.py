@@ -14,8 +14,10 @@ def check_districts(districts, link, official_admin2):
     results.append(("district codes unique", "stop", districts["adm2_pcode"].is_unique, ""))
     invalid = int((~districts.geometry.is_valid | districts.geometry.is_empty).sum())
     results.append(("every district polygon is valid and not empty", "stop", invalid == 0, f"{invalid} invalid"))
+    # compare the EPSG code, not the text: a CRS read back from parquet prints as PROJ JSON
+    epsg = districts.crs.to_epsg() if districts.crs is not None else None
     results.append(("district areas computed in metres (EPSG:32636)", "stop",
-                    str(districts.crs).upper().endswith("32636"), str(districts.crs)))
+                    epsg == 32636, f"EPSG:{epsg}"))
     results.append(("total area close to Lebanon", "stop",
                     abs(total - LEBANON_AREA_KM2) / LEBANON_AREA_KM2 <= AREA_TOLERANCE,
                     f"{total:,.0f} km2 vs {LEBANON_AREA_KM2:,} km2"))
