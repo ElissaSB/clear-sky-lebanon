@@ -10,21 +10,21 @@ digraph G {
   subgraph cluster_raw { label="Raw layer: data/raw/ (untouched)"; fontname="Helvetica-Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f6fa"; color="#d6e0eb";
     RES  [label="earth_search/<run>/\npage_NNN.json"];
     ROM  [label="open_meteo/<run>/\ncloud_cover_YYYY-MM.json"];
-    RHDX [label="lbn_admin_boundaries\n.shp.zip"];
-    MAN  [label="manifest.jsonl\nsource, URL, time,\nrecords, SHA-256", fillcolor="#eef4fa"];
+    RHDX [label="lbn_admin_boundaries\n.shp.zip + hdx_package.json"];
+    MAN  [label="manifest.jsonl\nsource, URL, parameters,\nstatus, time, records, SHA-256", fillcolor="#eef4fa"];
   }
   subgraph cluster_stg { label="Staging"; fontname="Helvetica-Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f6fa"; color="#d6e0eb";
     S1 [label="stg_s2_items\nupsert by id"];
     S2 [label="stg_weather\nupsert by governorate + hour"];
     S3 [label="stg_cadastres (1,627 polygons,\nplaceholders flagged)\n26 districts (EPSG:32636)\ndistrict -> governorate link\n8 weather points"];
   }
-  T [label="Transform and test\nJoin 1: footprints x districts\nJoin 2: + weather, nearest UTC hour\nrules: coverage, cloud, delay\ndata tests: stop / quarantine / warn\nrow accounting at every step", fillcolor="#eef4fa"];
+  T [label="Profile, transform and test\nsource profile (raw + staging)\nJoin 1: images x districts, approved rule\nJoin 2: + weather, nearest UTC hour\ndata tests: stop / quarantine / warn\nrow reconciliation at every step", fillcolor="#eef4fa"];
   V [label="Warehouse tests + volume tests\nin one transaction:\ncommit, or roll back", fillcolor="#eef4fa"];
   Q [label="quarantine\n(record, test or rule, reason)"];
   subgraph cluster_wh { label="Warehouse: DuckDB star schema"; fontname="Helvetica-Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f6fa"; color="#d6e0eb";
     F  [label="fact_image_district", fillcolor="#cfe0f1"];
     D  [label="dim_date\ndim_district\ndim_image"];
-    RL [label="run_log"];
+    RL [label="run_log, quality_results,\njoin_metrics, source_profile"];
   }
   DASH [label="Dash dashboard\ndashboard/app.py", fillcolor="#cfe0f1"];
   MG   [label="MongoDB s2_items_raw\naggregation (bonus)", shape=cylinder, style=filled, fillcolor="#ffffff"];
