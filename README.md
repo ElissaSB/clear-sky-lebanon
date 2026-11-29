@@ -49,7 +49,7 @@ source .venv/bin/activate                # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 
-pytest -q                                                              # 65 tests, no internet needed
+pytest -q                                                              # 66 tests, no internet needed
 CLEAR_SKY_DATA=data_pilot python run_pipeline.py --start 2026-10-01 --end 2026-10-31   # pilot month, own folder
 python run_pipeline.py --start 2026-05-19 --end 2026-11-20             # backfill of the observation window
 python run_pipeline.py                                                 # incremental (watermark - 2 days)
