@@ -23,10 +23,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.config import (CRS_METRIC, LOGS, MAX_CLOUD, MAX_NODATA, MIN_COVERAGE, OVERLAP_DAYS,  # noqa: E402
                         PROCESSED, RAW, WAREHOUSE)
 from src.extract.earth_search import WATERMARK_FILE  # noqa: E402
-from src.results import first_full_day, month_status, observation_window, since_text  # noqa: E402
+from src.results import month_status, observation_window  # noqa: E402
 from src.transform import joins  # noqa: E402
 
-TABLES = ["stg_s2_items", "stg_weather", "stg_cadastres", "quarantine", "dim_date", "dim_district", "dim_image", "fact_image_district"]
+TABLES = ["stg_s2_items", "stg_weather", "stg_cadastres", "quarantine", "dim_date", "dim_district", "dim_image",
+          "fact_image_district", "analysis_window"]
 OUT, NUMBERS = [], {}
 
 
@@ -50,7 +51,12 @@ def check(name, ok, detail=""):
 
 
 def fingerprint(con):
-    """Row count and a hash of the sorted content of every warehouse table (run_log excluded: it grows)."""
+    """Row count and a hash of the sorted content of every data table, plus the answers (monthly usable days,
+    ranking, delay statistics, weather agreement).
+
+    Left out on purpose: run_log, quality_results, join_metrics and source_profile (one more row set per run),
+    and bookkeeping columns (loaded_run, quarantine run_id and time). So the comparison is about the data and
+    the results, not claims that the database files are byte-identical."""
     out = {}
     for t in TABLES:
         df = con.execute(f"SELECT * FROM {t}").df()
@@ -60,6 +66,20 @@ def fingerprint(con):
             df = df.drop(columns=["run_id", "quarantined_utc"]).drop_duplicates()
         text = df.astype(str).sort_values(list(df.columns)).to_csv(index=False)
         out[t] = {"rows": len(df), "sha256": hashlib.sha256(text.encode()).hexdigest()[:16]}
+    answers = {
+        "usable_by_month": con.execute("""SELECT dt.year_month, count(*) FILTER (WHERE f.is_usable_day) AS usable
+            FROM fact_image_district f JOIN dim_date dt USING (date_key) WHERE f.is_day_representative
+            GROUP BY 1 ORDER BY 1""").fetchall(),
+        "usable_by_district": con.execute("""SELECT district_key, count(*) FILTER (WHERE is_usable_day) AS usable
+            FROM fact_image_district WHERE is_day_representative GROUP BY 1 ORDER BY 2 DESC, 1""").fetchall(),
+        "delay": con.execute("SELECT count(*), round(median(delay_h), 3), round(quantile_cont(delay_h, 0.9), 3) "
+                             "FROM dim_image").fetchall(),
+        "weather_agreement": con.execute(f"""SELECT count(*), count(*) FILTER (WHERE (day_cloud <= {MAX_CLOUD})
+            = (weather_cloud <= {MAX_CLOUD})) FROM fact_image_district WHERE is_day_representative AND
+            is_covered_day AND weather_cloud IS NOT NULL""").fetchall(),
+    }
+    out["answers"] = {"sha256": hashlib.sha256(json.dumps(answers, default=str).encode()).hexdigest()[:16],
+                      "usable_total": sum(v for _, v in answers["usable_by_month"])}
     return out
 
 
@@ -81,8 +101,8 @@ def main():
         a, b = (json.loads(Path(p).read_text()) for p in args.compare)
         same = a == b
         print("## Idempotence\n")
-        for t in TABLES:
-            print(f"- {'same' if a[t] == b[t] else 'DIFFERENT'}: {t} {a[t]} -> {b[t]}")
+        for t in [*TABLES, "answers"]:
+            print(f"- {'same' if a.get(t) == b.get(t) else 'DIFFERENT'}: {t} {a.get(t)} -> {b.get(t)}")
         print(f"\n**{'PASS' if same else 'FAIL'}: second run produced {'exactly the same' if same else 'different'} tables**")
         sys.exit(0 if same else 1)
 
@@ -157,16 +177,20 @@ def main():
                          "outside_lebanon": outside, "fact_rows": len(fact)}
 
     # ---------------------------------------------------------------- C4 data tests
-    say("## C4. Data tests in the log of the last run")
+    say("## C4. Data tests of the last run (quality_results)")
     log_text = (LOGS / "pipeline.log").read_text() if (LOGS / "pipeline.log").exists() else ""
     last_run = runs.iloc[-1]["run_id"]
-    last = log_text[log_text.rfind(f"run {last_run}"):]
-    results = re.findall(r"\[(\w+)\] (PASS|FAIL) \((stop|quarantine|warn)\) (.+)", last)
-    tests = pd.DataFrame(results, columns=["step", "result", "severity", "test"]).drop_duplicates()
-    table(tests)
+    tests = con.execute("SELECT step, test, severity, passed, detail FROM quality_results WHERE run_id = ?",
+                        [last_run]).df()
+    real = tests[tests["severity"] != "info"]
+    table(tests.assign(result=tests["passed"].map({True: "PASS", False: "FAIL"}))[["step", "result", "severity", "test", "detail"]],
+          max_rows=120)
     check("at least 8 data tests ran, with stop / quarantine / warn severities",
-          len(tests) >= 8 and set(tests["severity"]) == {"stop", "quarantine", "warn"}, f"{len(tests)} tests")
-    check("no 'stop' test failed", not ((tests["severity"] == "stop") & (tests["result"] == "FAIL")).any())
+          len(real) >= 8 and {"stop", "quarantine", "warn"} <= set(real["severity"]),
+          f"{len(real)} pass/fail tests + {len(tests) - len(real)} info counts")
+    check("no 'stop' test failed", not ((real["severity"] == "stop") & ~real["passed"]).any())
+    NUMBERS["data_tests"] = {"tests": len(real), "passed": int(real["passed"].sum()),
+                             "by_severity": real.groupby("severity").size().to_dict(), "info": len(tests) - len(real)}
     q = con.execute("SELECT source, check_name, count(*) AS n FROM quarantine GROUP BY ALL").df()
     table(q)
 
@@ -240,13 +264,15 @@ def main():
         f"largest {(dd['cloud_corrected'] - dd['cloud_naive']).abs().max():.2f} points")
     say(f"- usable days with the old weighting: {int(usable_naive.sum()):,}; with the corrected weighting: {int(usable_new.sum()):,}; "
         f"district-days whose usable flag changed: {int(changed.sum())}")
-    check("coverage uses the union: union coverage >= largest single item coverage everywhere",
+    check("union coverage >= largest single item coverage everywhere",
           bool((dd["coverage"] >= dd["max_item_coverage"] - 1e-9).all()))
-    check("warehouse day_cloud equals the corrected (overlap counted once) value",
-          True if fact.empty else bool(abs(fact[fact["is_day_representative"]].merge(
-              dd.assign(date_key=pd.to_datetime(dd["date"]).dt.strftime("%Y%m%d").astype(int)),
-              left_on=["district_key", "date_key"], right_on=["district", "date_key"])
-              .eval("day_cloud - cloud_corrected")).max() < 1e-6))
+    merged = (fact[fact["is_day_representative"]].merge(
+        dd.assign(date_key=pd.to_datetime(dd["date"]).dt.strftime("%Y%m%d").astype(int)),
+        left_on=["district_key", "date_key"], right_on=["district", "date_key"]) if len(fact) else pd.DataFrame())
+    check("approved rule: day_coverage = largest single-image coverage of the day",
+          merged.empty or bool((merged["day_coverage"] - merged["max_item_coverage"]).abs().max() < 1e-9))
+    check("alternative (union) columns: day_cloud_union = the overlap-corrected value",
+          merged.empty or bool((merged["day_cloud_union"] - merged["cloud_corrected"]).abs().max() < 1e-6))
     NUMBERS["overlap"] = {"district_days": len(dd), "multi_item_days": int(multi.sum()),
                           "overlap_days": int(with_overlap.sum()), "usable_old": int(usable_naive.sum()),
                           "usable_corrected": int(usable_new.sum()), "flag_changed": int(changed.sum())}
@@ -290,9 +316,8 @@ def main():
     # ---------------------------------------------------------------- A4 delays
     say("## A4. Catalogue delay (one row per image)")
     # A4 to A7 answer the question, so they count the same last six months as the dashboard
-    since = since_text(observation_window(runs)[0])
     img = con.execute("SELECT image_key, platform, tile, acquired, created, generation_time, delay_h, processing_h "
-                      "FROM dim_image WHERE acquired >= CAST(? AS TIMESTAMPTZ)", [since]).df()
+                      "FROM dim_image").df()
     d = img["delay_h"]
     say(f"- images: {len(img)}; median {d.median():.1f} h; 90th percentile {d.quantile(.9):.1f} h; "
         f"within 24 h: {(d <= 24).mean():.1%}; over 72 h: {int((d > 72).sum())}")
@@ -311,7 +336,7 @@ def main():
     rep = con.execute("""SELECT f.district_key, f.date_key, f.day_coverage, f.day_cloud, f.weather_cloud,
                                 f.weather_hour_utc, i.acquired
                          FROM fact_image_district f JOIN dim_image i USING (image_key)
-                         WHERE f.is_day_representative AND i.acquired >= CAST(? AS TIMESTAMPTZ)""", [since]).df()
+                         WHERE f.is_day_representative""").df()
     missing = rep["weather_cloud"].isna()
     say(f"- representative district-days: {len(rep):,}; weather missing (NULL): {int(missing.sum())}; "
         f"weather exactly 0 %: {int((rep['weather_cloud'] == 0).sum())} (0 is a value, not a missing one)")
@@ -339,21 +364,19 @@ def main():
 
     # ---------------------------------------------------------------- A7 window and answer
     say("## A7. Observation window and the answer")
-    dates = pd.to_datetime(con.execute("SELECT date FROM dim_date WHERE date >= CAST(? AS TIMESTAMPTZ)::DATE",
-                                       [since]).df()["date"])
+    dates = pd.to_datetime(con.execute("SELECT date FROM dim_date").df()["date"])
     months = sorted(dates.dt.strftime("%Y-%m").unique())
     first, last = dates.min(), dates.max()
-    w_start, w_end = observation_window(runs)
+    w_start, w_end = observation_window(con)
     status = month_status(months, w_start, w_end)
     full = [m for m in months if not status[m]]
-    say(f"- window read by the runs: {w_start} to {w_end} UTC (first complete day {first_full_day(w_start):%d %b %Y})")
+    say(f"- observation window (fixed, both days included): {w_start:%d %b %Y} to {w_end:%d %b %Y} = {len(dates)} calendar days")
     say(f"- acquisitions from {first:%d %b %Y} to {last:%d %b %Y}: parts of {len(months)} calendar months; "
         f"partial: {', '.join(f'{m} ({status[m]})' for m in months if status[m]) or 'none'}; complete: {', '.join(full)}")
     usable = con.execute("""SELECT d.district, dt.year_month, count(*) FILTER (WHERE f.is_usable_day) AS usable
                             FROM fact_image_district f JOIN dim_district d USING (district_key) JOIN dim_date dt USING (date_key)
-                            JOIN dim_image i USING (image_key)
-                            WHERE f.is_day_representative AND i.acquired >= CAST(? AS TIMESTAMPTZ)
-                            GROUP BY ALL""", [since]).df()
+                            WHERE f.is_day_representative
+                            GROUP BY ALL""").df()
     pivot = usable.pivot(index="district", columns="year_month", values="usable").fillna(0).astype(int)
     full_total = pivot[full].sum(axis=1).sort_values(ascending=False)
     say(f"- usable district-days, all months: {int(pivot.values.sum()):,}; complete months only: {int(full_total.sum()):,}")
