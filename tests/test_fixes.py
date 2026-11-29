@@ -130,20 +130,26 @@ def test_join_row_counts_are_logged_even_without_slivers(data_dir, caplog):
     assert "1 items x 26 districts" in caplog.text and f"= {len(fact)} rows" in caplog.text
 
 
-def test_window_is_at_most_six_months():
-    runs = pd.DataFrame({"mode": ["incremental", "incremental"], "status": ["success", "success"],
-                         "started_utc": pd.to_datetime(["2026-11-20 10:00", "2026-12-08 10:00"], utc=True)})
-    start, end = observation_window(runs)
-    assert end == pd.Timestamp("2026-12-08 10:00") and end - start == pd.Timedelta(days=186)
+def test_observation_window_is_the_fixed_window_of_the_star_schema(data_dir, monkeypatch):
+    fake_sources(monkeypatch, data_dir, lambda run_id, pts, s, e: write_weather(data_dir["RAW"], run_id))
+    run_pipeline.run(run_id="incremental")                    # no dates: the configured window
+    with duckdb.connect(str(data_dir["WAREHOUSE"]), read_only=True) as con:
+        start, end = observation_window(con)
+    assert (start, end) == (pd.Timestamp("2026-05-19"), pd.Timestamp("2026-11-20"))
+    assert sql(data_dir, "SELECT count(*), min(date), max(date) FROM dim_date") == [
+        (186, pd.Timestamp("2026-05-19").date(), pd.Timestamp("2026-11-20").date())]
 
 
-def test_result_tables_leave_out_images_older_than_six_months(data_dir, monkeypatch):
+def test_images_outside_the_window_stay_in_staging_but_not_in_the_answer(data_dir, monkeypatch):
     old = item("OLD", WEST, "2026-01-10T08:25:10Z", "2026-01-10T15:00:00Z")
     fake_sources(monkeypatch, data_dir,
                  lambda run_id, pts, s, e: write_weather(data_dir["RAW"], run_id, "2026-01-01", "2026-10-31"),
                  features=[old, *fake_items()])
-    run_pipeline.run(start="2026-01-01", end="2026-10-31", run_id="long")
+    run_pipeline.run(run_id="incremental")                    # window 2026-05-19..2026-11-20
     tables = read_tables(data_dir["WAREHOUSE"])
-    assert sql(data_dir, "SELECT count(*) FROM dim_image") == [(5,)]        # the warehouse keeps the January image
-    assert tables["overview"]["images"].iloc[0] == 4                        # the answer does not count it
+    assert sql(data_dir, "SELECT count(*) FROM stg_s2_items WHERE id = 'OLD'") == [(1,)]   # kept in staging
+    assert sql(data_dir, "SELECT count(*) FROM dim_image WHERE image_key = 'OLD'") == [(0,)]
+    assert tables["overview"]["images"].iloc[0] == 4
     assert "2026-01" not in set(tables["usable_by_month"]["year_month"])
+    accounting = sql(data_dir, "SELECT detail FROM quality_results WHERE test LIKE 'row accounting%'")
+    assert accounting == [("7 = 4 + 1 + 1 + 1",)]           # staging = images + nodata + outside + outside window

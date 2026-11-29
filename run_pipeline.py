@@ -1,10 +1,16 @@
-"""The whole pipeline in one command.
+"""The whole pipeline in one command, from extraction to the loaded warehouse.
 
-    python run_pipeline.py                                   # backfill (first run) or incremental (next runs)
-    python run_pipeline.py --start 2026-10-01 --end 2026-10-31   # one period only (pilot month)
+    python run_pipeline.py --start 2026-05-19 --end 2026-11-20   # one fixed period (backfill of the window)
+    python run_pipeline.py                                       # incremental (watermark - 2 days); first run = backfill
+    python run_pipeline.py --offline                             # rebuild from the saved raw files only (no internet)
+    CLEAR_SKY_DATA=data_pilot python run_pipeline.py --start 2026-10-01 --end 2026-10-31   # pilot in its own folder
 
-Order: boundaries (staging + tests) -> Earth Search -> staging + item tests -> Open-Meteo -> joins + rules ->
-fact tests -> star schema (one transaction: warehouse tests, volume tests, commit). Every run is written to the run_log table (start, end, rows, status).
+Order: boundaries (staging + tests) -> Earth Search (raw pages saved untouched) -> raw profile -> staging +
+item tests (quarantine) -> Join 1 (items x districts, approved rule) -> Open-Meteo (raw saved, rows tested,
+quarantine) -> Join 2 (nearest UTC hour) -> fact tests -> star schema in one transaction (warehouse tests,
+volume tests, commit) -> watermark saved -> staging profile. Every run is written to run_log (start, end, rows,
+status), with its data-test results, join row counts and source profile (quality_results, join_metrics,
+source_profile). A failed run rolls back the star schema and does not move the watermark.
 """
 import argparse
 import logging
@@ -13,12 +19,12 @@ from datetime import datetime, timezone
 import duckdb
 import pandas as pd
 
-from src.config import LOGS, PROCESSED
+from src.config import LOGS, OBSERVATION_END, OBSERVATION_START, PROCESSED
 from src.extract import earth_search, hdx, open_meteo
 from src.load import database
 from src.quality import checks, district_checks, warehouse_checks
 from src.transform import districts as district_step
-from src.transform import joins, staging
+from src.transform import joins, profile, staging
 
 log = logging.getLogger("pipeline")
 
@@ -50,70 +56,96 @@ def boundaries(con, run_id):
     return districts, link, points
 
 
-def load_weather(con, run_id, items, link, points):
-    """Download only the weather hours that are still missing, then test the weather table."""
+def load_weather(con, run_id, items, link, points, offline=False):
+    """Download only the weather hours that are still missing (or, offline, re-read every saved response),
+    test every downloaded row (bad rows go to quarantine), then test the weather table."""
+    governorates = list(points["adm1_pcode"])
     legacy_bad = database.remove_invalid_weather(con)
     if not legacy_bad.empty:
-        _, quarantine, results = checks.check_weather_rows(legacy_bad, run_id)
+        _, quarantine, results = checks.check_weather_rows(legacy_bad, run_id, governorates)
         checks.report(results, "weather_rows")
         database.add_quarantine(con, quarantine)
 
-    needed = joins.weather_hours_needed(items, link)
-    have = con.execute("SELECT adm1_pcode, hour_utc FROM stg_weather WHERE cloud_cover IS NOT NULL").df()
-    if not have.empty:
-        have["hour_utc"] = pd.to_datetime(have["hour_utc"], utc=True)
-        needed = needed.merge(have, how="left", indicator=True).query("_merge == 'left_only'")
-    if not needed.empty:
-        files = open_meteo.extract(run_id, points, needed["hour_utc"].min().date(), needed["hour_utc"].max().date())
+    if offline:
+        files = staging.all_weather_files()
+    else:
+        needed = joins.weather_hours_needed(items, link)
+        have = con.execute("SELECT adm1_pcode, hour_utc FROM stg_weather WHERE cloud_cover IS NOT NULL").df()
+        if not have.empty:
+            have["hour_utc"] = pd.to_datetime(have["hour_utc"], utc=True)
+            needed = needed.merge(have, how="left", indicator=True).query("_merge == 'left_only'")
+        files = [] if needed.empty else open_meteo.extract(run_id, points, needed["hour_utc"].min().date(),
+                                                           needed["hour_utc"].max().date())
+    if files:
         downloaded = staging.parse_weather(files, run_id)
-        clean, quarantine, results = checks.check_weather_rows(downloaded, run_id)
+        clean, quarantine, results = checks.check_weather_rows(downloaded, run_id, governorates)
         checks.report(results, "weather_rows")
         database.add_quarantine(con, quarantine)           # bad rows are set aside before anything is saved
-        database.upsert_weather(con, clean)
-        log.info("row accounting, weather: %d rows downloaded = %d saved to staging + %d quarantined",
-                 len(downloaded), len(clean), len(quarantine))
+        database.upsert_weather(con, clean[staging.STAGED_WEATHER])
+        log.info("row accounting, weather: %d rows read = %d saved to staging + %d quarantined + %d identical copies",
+                 len(downloaded), len(clean), len(quarantine), len(downloaded) - len(clean) - len(quarantine))
     weather = con.execute("SELECT * FROM stg_weather").df()
     checks.report(checks.check_weather(weather), "weather")
     return weather
 
 
-def run(start=None, end=None, run_id=None):
+def in_window(acquired, start, end):
+    """True for acquisitions on a UTC date between start and end (both included)."""
+    day = acquired.dt.tz_convert("UTC").dt.normalize().dt.tz_localize(None)
+    return (day >= pd.Timestamp(start)) & (day <= pd.Timestamp(end))
+
+
+def run(start=None, end=None, run_id=None, offline=False):
     run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    mode = f"period {start}..{end}" if start and end else "incremental"
+    mode = ("offline rebuild" if offline else f"period {start}..{end}" if start and end else "incremental")
+    window = (start, end) if start and end else (OBSERVATION_START, OBSERVATION_END)
     con = database.connect()
     database.start_run(con, run_id, mode, datetime.now(timezone.utc))
-    log.info("run %s (%s)", run_id, mode)
-    counts = {}
+    log.info("run %s (%s), observation window %s..%s", run_id, mode, *window)
+    checks.RESULTS.clear()
+    counts, join_metrics, source_profile = {}, {}, {}
     try:
         districts, link, points = boundaries(con, run_id)
         staged_before = database.count_rows(con, "stg_s2_items") or 0       # for the volume tests
         fact_before = database.count_rows(con, "fact_image_district")
 
         # Earth Search: raw pages -> staging (tested; bad rows to quarantine; upsert by id)
-        result = earth_search.extract(run_id, start, end)
-        items = staging.parse_items(run_id)
+        if offline:
+            items = staging.parse_items(run_id, pages=staging.all_item_pages())
+            result = {"items": items.attrs["features_read"], "pages": None, "watermark": None, "incremental": False}
+        else:
+            result = earth_search.extract(run_id, start, end)
+            items = staging.parse_items(run_id)
+        counts["items"] = result["items"]
+        source_profile.update(profile.raw_profile())                        # before any cleaning
         clean, quarantine, results = checks.check_items(items, run_id)
         checks.report(results, "items")
         counts["quarantined"] = database.add_quarantine(con, quarantine)
         database.upsert_items(con, clean)
         counts["items_loaded"] = len(clean)
-        if result["incremental"] and result["watermark"]:
-            earth_search.save_watermark(result["watermark"], run_id)   # only once the items are loaded
-        counts["items"] = result["items"]
         staged_after = database.count_rows(con, "stg_s2_items")
 
-        # Everything in staging is re-joined, so late or updated items fix earlier months too
+        # Everything in staging is re-joined, so late or updated items fix earlier months too;
+        # only acquisitions inside the observation window enter the star schema
         all_items = con.execute("SELECT * FROM stg_s2_items").df()
         for col in ["acquired", "created", "updated", "generation_time"]:
             all_items[col] = pd.to_datetime(all_items[col], utc=True)
-        kept, left_out = joins.split_nodata(all_items)
-        fact = joins.district_days(kept, districts) if len(kept) else kept.iloc[0:0]
+        inside = in_window(all_items["acquired"], *window)
+        n_outside_window = int((~inside).sum())
+        kept, left_out = joins.split_nodata(all_items[inside])
+        join_metrics["join1_items_x_districts"] = {}
+        fact = (joins.district_days(kept, districts, join_metrics["join1_items_x_districts"]) if len(kept)
+                else pd.DataFrame(columns=joins.FACT_COLUMNS))
         if fact.empty:                       # stop rule: nothing to load, keep the previous star schema
             raise SystemExit("Stopped: no Sentinel-2 image over a Lebanese district in this period")
-        weather = load_weather(con, run_id, kept[kept["id"].isin(fact["image_key"])], link, points)
+        checks.report(checks.check_join1(join_metrics["join1_items_x_districts"]), "join1")
+        weather = load_weather(con, run_id, kept[kept["id"].isin(fact["image_key"])], link, points, offline)
+        source_profile.update(profile.raw_profile())                        # now with the weather responses too
 
         rows_before = len(fact)
-        fact = joins.attach_weather(fact, link, weather)
+        join_metrics["join2_weather"] = {}
+        fact = joins.attach_weather(fact, link, weather, join_metrics["join2_weather"])
+        checks.report(checks.check_join2(join_metrics["join2_weather"]), "join2")
         images = joins.image_table(kept[kept["id"].isin(fact["image_key"])])
         outside_ids = kept.loc[~kept["id"].isin(fact["image_key"]), "id"]
         n_outside = len(outside_ids)
@@ -122,7 +154,7 @@ def run(start=None, end=None, run_id=None):
                                     checks.rule_quarantine(left_out, outside_ids, run_id))
         counts["items_left_out"] = len(left_out) + n_outside
         checks.report(checks.check_fact(fact, rows_before, districts, images, len(left_out), n_outside,
-                                        n_staging=len(all_items),
+                                        n_staging=len(all_items), n_outside_window=n_outside_window,
                                         quarantined_weather=database.quarantined_ids(con, "open_meteo")), "fact")
 
         district_table = districts.drop(columns="geometry").merge(
@@ -131,7 +163,7 @@ def run(start=None, end=None, run_id=None):
         # rolled back and the warehouse keeps its previous (correct) tables.
         con.execute("BEGIN TRANSACTION")
         try:
-            counts["fact_rows"] = database.build_star_schema(con, pd.DataFrame(district_table), images, fact)
+            counts["fact_rows"] = database.build_star_schema(con, pd.DataFrame(district_table), images, fact, *window)
             checks.report(warehouse_checks.check_warehouse(con), "warehouse")
             checks.report(checks.check_volume(staged_before, staged_after, fact_before, counts["fact_rows"],
                                               result["items"], result["incremental"]), "volume")
@@ -142,15 +174,21 @@ def run(start=None, end=None, run_id=None):
             except duckdb.Error:
                 pass
             raise
+        # the watermark moves only now, after the warehouse is committed: a failed run is read again next time
+        if result["incremental"] and result["watermark"]:
+            earth_search.save_watermark(result["watermark"], run_id)
+        source_profile.update(profile.staging_profile(con))
+        profile.save(source_profile, run_id)
         usable = con.execute("SELECT count(*) FROM fact_image_district WHERE is_day_representative "
                              "AND is_usable_day").fetchone()[0]
-        log.info("row accounting, items: %d features read = %d distinct + %d older copies collapsed",
-                 items.attrs.get("features_read", result["items"]), len(items), items.attrs.get("duplicates_collapsed", 0))
-        log.info("row accounting, items: %d distinct = %d loaded into staging + %d quarantined by the item tests",
+        log.info("row accounting, items: %d features read = %d distinct ids + %d older versions collapsed "
+                 "(+ %d records without an id)", items.attrs.get("features_read", result["items"]),
+                 items["id"].nunique(), items.attrs.get("superseded_versions", 0), items.attrs.get("missing_id", 0))
+        log.info("row accounting, items: %d records = %d loaded into staging + %d quarantined by the item tests",
                  len(items), len(clean), len(items) - len(clean))
         log.info("row accounting, staging: %d items = %d in the star schema + %d left out by rules "
-                 "(%d almost empty, %d outside Lebanon), all in quarantine with the reason",
-                 len(all_items), len(images), counts["items_left_out"], len(left_out), n_outside)
+                 "(%d almost empty, %d outside Lebanon, in quarantine) + %d acquired outside the window",
+                 len(all_items), len(images), counts["items_left_out"], len(left_out), n_outside, n_outside_window)
         log.info("star schema: %d fact rows, %d usable district-days", counts["fact_rows"], usable)
         database.end_run(con, run_id, datetime.now(timezone.utc), "success", "", counts.get("items"),
                          counts.get("fact_rows"), counts.get("quarantined"), counts.get("items_loaded"),
@@ -162,6 +200,7 @@ def run(start=None, end=None, run_id=None):
                          counts.get("items_loaded"), counts.get("items_left_out"))
         raise
     finally:
+        database.save_evidence(con, run_id, checks.RESULTS, join_metrics, source_profile)
         con.close()
     return counts
 
@@ -170,12 +209,14 @@ def main():
     parser = argparse.ArgumentParser(description="Clear Sky Lebanon pipeline")
     parser.add_argument("--start", help="first acquisition date, YYYY-MM-DD (with --end: one period only)")
     parser.add_argument("--end", help="last acquisition date, YYYY-MM-DD")
+    parser.add_argument("--offline", action="store_true",
+                        help="no internet: rebuild staging and the star schema from the saved raw files")
     args = parser.parse_args()
     if bool(args.start) != bool(args.end):
         parser.error("--start and --end go together")
     setup_logging()
     PROCESSED.mkdir(parents=True, exist_ok=True)
-    run(args.start, args.end)
+    run(args.start, args.end, offline=args.offline)
 
 
 if __name__ == "__main__":

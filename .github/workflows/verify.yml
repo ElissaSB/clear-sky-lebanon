@@ -1,6 +1,8 @@
-# Full verification from a fresh clone, on real data (run by hand: Actions > Verify > Run workflow).
-# Linux: README steps, every test, idempotence, incremental watermark, audit, MongoDB on the real raw JSON.
-# macOS: the README commands exactly as a MacBook user types them, then the dashboard answers on port 8050.
+# Full verification from a fresh clone, on the live sources (run by hand: Actions > Verify > Run workflow).
+# Linux: tests; October pilot in its own folder; the fixed window backfill (live); two incremental runs (live);
+# offline rebuild from the saved raw files, twice (idempotence on identical inputs); audit; methodology checks;
+# dashboard callbacks; real browser test with screenshots; MongoDB on the raw JSON; consolidated results.
+# macOS: the README commands as a MacBook user types them, then the dashboard answers on port 8050.
 name: Verify
 
 on:
@@ -21,60 +23,81 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install (README)
-        run: pip install -r requirements.txt
-      - name: Unit and end-to-end tests
+      - name: Install (README) and the browser for the dashboard test
         run: |
-          pytest -q | tee pytest.txt
-          { echo "## pytest"; echo '```'; tail -3 pytest.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: One month end to end (October 2026)
-        run: python run_pipeline.py --start 2026-10-01 --end 2026-10-31
-      - name: Six months (first incremental run, saves the watermark)
-        run: python run_pipeline.py
-      - name: Idempotence - the same period again must give exactly the same tables
+          pip install -r requirements.txt playwright
+          python -m playwright install --with-deps chromium
+          mkdir -p evidence
+      - name: Unit and integration tests (offline)
         run: |
-          python scripts/verify_project.py --fingerprint fp_before.json
+          pytest -q -p no:warnings | tee evidence/pytest.txt
+          pytest -q -p no:warnings tests/test_incremental.py -v | tee evidence/recovery.txt
+          { echo "## pytest"; echo '```'; tail -1 evidence/pytest.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Pilot - October 2026 in its own data folder (live)
+        env:
+          CLEAR_SKY_DATA: /tmp/pilot
+        run: |
           python run_pipeline.py --start 2026-10-01 --end 2026-10-31
-          python scripts/verify_project.py --fingerprint fp_after.json
-          python scripts/verify_project.py --compare fp_before.json fp_after.json | tee idem.txt
-          cat idem.txt >> "$GITHUB_STEP_SUMMARY"
-      - name: Second incremental run (reads from the watermark minus 2 days)
+          python -c "import duckdb; c = duckdb.connect('/tmp/pilot/clear_sky.duckdb', read_only=True); print('pilot dates:', c.sql('SELECT min(date), max(date), count(*) FROM dim_date').fetchall(), 'months with images:', c.sql('SELECT DISTINCT year_month FROM fact_image_district JOIN dim_date USING (date_key)').fetchall())" | tee evidence/pilot.txt
+      - name: Fixed window backfill, 19 May - 20 Nov 2026 (live)
+        run: python run_pipeline.py --start 2026-05-19 --end 2026-11-20
+      - name: Two incremental runs (live; the second reads from the watermark minus 2 days)
         run: |
           python run_pipeline.py
-          python scripts/verify_project.py --fingerprint fp_incremental.json
-          { echo "## Second incremental run"; echo '```';
-            grep "Earth Search" logs/pipeline.log | tail -4;
-            python scripts/verify_project.py --compare fp_after.json fp_incremental.json || true;
-            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Verification and audit report
-        run: python scripts/verify_project.py --json audit.json | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Dashboard callbacks on the real warehouse
+          python run_pipeline.py
+          python scripts/verify_project.py --fingerprint fp_live.json
+          { echo "# Live requests and answers (from logs/pipeline.log)";
+            grep -E "Earth Search|Open-Meteo|HDX|run 2|row accounting" logs/pipeline.log; } > evidence/live_runs.txt
+          { echo "## Live runs"; echo '```'; grep -E "Earth Search|Open-Meteo" logs/pipeline.log | tail -8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Offline rebuild from the raw files, twice (idempotence on identical inputs)
+        env:
+          CLEAR_SKY_DATA: /tmp/replay
         run: |
-          python scripts/check_dashboard.py | tee dash.txt
-          { echo "## Dashboard"; echo '```'; tail -1 dash.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p /tmp/replay && cp -r data/raw /tmp/replay/raw
+          python run_pipeline.py --offline
+          python scripts/verify_project.py --fingerprint fp_replay1.json
+          python run_pipeline.py --offline
+          python scripts/verify_project.py --fingerprint fp_replay2.json
+          { python scripts/verify_project.py --compare fp_replay1.json fp_replay2.json;
+            echo; echo "## Live warehouse vs offline rebuild of its raw files";
+            python scripts/verify_project.py --compare fp_live.json fp_replay1.json || true; } | tee evidence/idempotence.txt
+          cat evidence/idempotence.txt >> "$GITHUB_STEP_SUMMARY"
+          python scripts/verify_project.py --compare fp_replay1.json fp_replay2.json > /dev/null
+      - name: Verification and audit report
+        run: python scripts/verify_project.py --json evidence/audit.json | tee evidence/audit.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Methodology - approved rule vs daily union, no-data threshold
+        run: python scripts/methodology.py --json evidence/methodology.json | tee evidence/methodology.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Source profile
+        run: python -m src.transform.profile --out evidence/PROFILING.md
+      - name: Dashboard callbacks against SQL
+        run: |
+          python scripts/check_dashboard.py | tee evidence/check_dashboard.txt
+          { echo "## Dashboard callbacks"; echo '```'; tail -1 evidence/check_dashboard.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Dashboard in a real browser (4 screen sizes) and screenshots
+        run: |
+          python scripts/browser_check.py --shots evidence/screenshots --json evidence/browser.json | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: MongoDB extension on the real raw JSON
         run: |
-          python -m src.load.mongo | tee mongo.txt
-          python - <<'EOF' | tee -a mongo.txt
-          import json, pathlib
-          ids = {f["id"] for p in pathlib.Path("data/raw/earth_search").glob("*/page_*.json")
-                 for f in json.loads(p.read_text())["features"]}
-          print(f"distinct item ids in the raw files: {len(ids)}")
-          EOF
-          { echo "## MongoDB"; cat mongo.txt; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Result tables
-        run: python -m src.results --json results.json > results.md
+          python -m src.load.mongo | tee evidence/mongo.txt
+          python -m src.load.mongo | head -1 | tee -a evidence/mongo.txt          # second load: same documents
+          { echo "## MongoDB"; cat evidence/mongo.txt; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Consolidated results
+        run: |
+          python scripts/final_results.py --evidence evidence > /dev/null
+          cat evidence/final_results.md >> "$GITHUB_STEP_SUMMARY"
+          cp logs/pipeline.log evidence/pipeline.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: verify-linux
+          name: verify-evidence
           path: |
-            logs/pipeline.log
-            audit.json
-            results.json
-            results.md
+            evidence
             fp_*.json
-            pytest.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verify-data
+          path: data
 
   macos:
     runs-on: macos-latest
@@ -89,16 +112,16 @@ jobs:
           source .venv/bin/activate
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pytest -q | tail -1
-          python run_pipeline.py --start 2026-10-01 --end 2026-10-31
-          python run_pipeline.py
+          pytest -q -p no:warnings | tail -1
+          CLEAR_SKY_DATA=data_pilot python run_pipeline.py --start 2026-10-01 --end 2026-10-31
+          python run_pipeline.py --start 2026-05-19 --end 2026-11-20
           python scripts/check_dashboard.py | tail -1
           python dashboard/app.py > dash.log 2>&1 &
           sleep 25
           code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8050/)
           layout=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8050/_dash-layout)
           { echo "## macOS ($(sw_vers -productVersion), $(python --version))";
-            echo "- pytest: $(pytest -q 2>/dev/null | tail -1)";
+            echo "- pytest: $(pytest -q -p no:warnings 2>/dev/null | tail -1)";
             echo "- runs: $(python -c "import duckdb; print(duckdb.connect('data/clear_sky.duckdb', read_only=True).sql('SELECT mode, status FROM run_log').fetchall())")";
             echo "- dashboard http://127.0.0.1:8050/ -> $code, /_dash-layout -> $layout"; } >> "$GITHUB_STEP_SUMMARY"
           test "$code" = "200" && test "$layout" = "200"

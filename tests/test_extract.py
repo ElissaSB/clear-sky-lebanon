@@ -7,7 +7,7 @@ from src.extract import earth_search, open_meteo
 
 class FakeResponse:
     def __init__(self, payload, url="https://fake"):
-        self.payload, self.url = payload, url
+        self.payload, self.url, self.status_code = payload, url, 200
 
     def raise_for_status(self):
         pass
@@ -81,4 +81,4 @@ def test_open_meteo_one_request_per_month_for_all_points(data_dir, monkeypatch):
     assert params["latitude"] == "33.9,34.4" and params["timezone"] == "UTC"
     assert (params["start_date"], params["end_date"]) == ("2026-09-20", "2026-09-30")
     assert files[0].read_bytes() == json.dumps([loc, loc], separators=(",", ":")).encode()
-    assert json.loads(open_meteo.points_file(files[0]).read_text()) == {"adm1_pcode": ["G1", "G2"]}
+    assert json.loads(open_meteo.points_file(files[0]).read_text()) == points       # codes and requested points

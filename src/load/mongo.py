@@ -3,7 +3,9 @@
     python -m src.load.mongo            # MONGO_URI from .env, default mongodb://localhost:27017
 
 Every Sentinel-2 item saved in data/raw/earth_search/ is stored as it came from the API (one document
-per item, _id = item id, so loading twice changes nothing). The aggregation pipeline then counts
+per item, _id = item id, so loading twice changes nothing). When the raw files hold several versions of an
+item, the one with the newest `properties.updated` is kept, and an older version never replaces a newer
+document already in MongoDB, whatever order the files are read in. The aggregation pipeline then counts
 usable images per MGRS tile and month: cloud <= 20 %, nodata < 95 %, once per tile and date.
 This runs outside the main pipeline and outside CI (it needs a MongoDB server).
 """
@@ -37,12 +39,31 @@ def raw_documents(raw=RAW):
             yield {**item, "_id": item["id"], "_source_file": str(page.relative_to(raw))}
 
 
+def _version(doc):
+    properties = doc.get("properties") or {}
+    return str(properties.get("updated") or properties.get("created") or "")
+
+
+def newest_versions(docs):
+    """One document per _id: the newest `updated` (ties: the later raw file, so the result is deterministic)."""
+    best = {}
+    for doc in docs:
+        key = doc["_id"]
+        if key not in best or (_version(doc), doc["_source_file"]) >= (_version(best[key]), best[key]["_source_file"]):
+            best[key] = doc
+    return list(best.values())
+
+
 def load_raw(collection, raw=RAW):
-    """Upsert the raw items (replace by _id): idempotent."""
-    ops = [ReplaceOne({"_id": doc["_id"]}, doc, upsert=True) for doc in raw_documents(raw)]
+    """Upsert the newest version of every raw item (idempotent; an older version never replaces a newer one)."""
+    docs = newest_versions(raw_documents(raw))
+    stored = {d["_id"]: _version(d) for d in collection.find({"_id": {"$in": [d["_id"] for d in docs]}},
+                                                              {"properties.updated": 1, "properties.created": 1})}
+    ops = [ReplaceOne({"_id": doc["_id"]}, doc, upsert=True) for doc in docs
+           if doc["_id"] not in stored or _version(doc) >= stored[doc["_id"]]]
     if ops:
         collection.bulk_write(ops, ordered=False)
-    return len(ops)
+    return len(docs)
 
 
 def usable_per_tile_month(collection):

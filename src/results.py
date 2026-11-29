@@ -7,69 +7,35 @@ Used by the daily GitHub Actions run to write its summary page.
 """
 import argparse
 import json
-from datetime import timedelta
 
 import duckdb
 import pandas as pd
 import geopandas as gpd
 import shapely
 
-from src.config import BACKFILL_MONTHS, CRS_LONLAT, CRS_METRIC, MAX_CLOUD, PROCESSED, WAREHOUSE
+from src.config import CRS_LONLAT, CRS_METRIC, MAX_CLOUD, PROCESSED, WAREHOUSE
 
 
-def observation_window(runs):
-    """(first, last) moment the answer covers: the last six months of what the successful runs have read.
-
-    The warehouse keeps older images; the dashboard and the result tables do not count them.
-
-    An incremental run reads acquisitions from (start - 31 days x BACKFILL_MONTHS) to its start;
-    a period run reads its own dates, whole days. Times are UTC, without time zone.
-    """
-    starts, ends = [], []
-    for r in runs[runs["status"] == "success"].itertuples():
-        started = pd.Timestamp(r.started_utc)
-        started = started.tz_convert("UTC").tz_localize(None) if started.tzinfo else started
-        if str(r.mode).startswith("period"):
-            a, b = str(r.mode).split()[-1].split("..")
-            starts.append(pd.Timestamp(a)), ends.append(pd.Timestamp(b) + pd.Timedelta(hours=23, minutes=59, seconds=59))
-        else:
-            starts.append(started - timedelta(days=31 * BACKFILL_MONTHS)), ends.append(started)
-    if not starts:
+def observation_window(con):
+    """(first_day, last_day) of the analysis, as stored with the star schema (dates, both included)."""
+    try:
+        first, last = con.execute("SELECT first_day, last_day FROM analysis_window").fetchone()
+    except duckdb.CatalogException:
         return None, None
-    end = max(ends)
-    return max(min(starts), end - timedelta(days=31 * BACKFILL_MONTHS)), end
-
-
-def since_text(start):
-    """The window start as a UTC timestamp for SQL (a very old date when no run is logged)."""
-    return "1900-01-01 00:00:00+00" if start is None else f"{start:%Y-%m-%d %H:%M:%S.%f}+00"
-
-
-def limit_to_window(con):
-    """Make the result queries see only the images of the observation window.
-
-    Two temporary views with the same names as the tables hide the older rows for this connection only;
-    nothing in the warehouse changes.
-    """
-    runs = con.execute("SELECT mode, status, started_utc FROM run_log").df()
-    since = since_text(observation_window(runs)[0])
-    db = con.execute("SELECT current_database()").fetchone()[0]
-    con.execute(f"""CREATE TEMP VIEW dim_image AS
-        SELECT * FROM "{db}".main.dim_image WHERE acquired >= TIMESTAMPTZ '{since}'""")
-    con.execute(f"""CREATE TEMP VIEW fact_image_district AS
-        SELECT f.* FROM "{db}".main.fact_image_district f SEMI JOIN dim_image i ON f.image_key = i.image_key""")
+    return pd.Timestamp(first), pd.Timestamp(last)
 
 
 def month_status(months, start, end):
-    """{month: '' if the window covers the whole month, else a short note like 'from 19 May'}."""
+    """{month: '' if the window covers the whole month, else a short note like 'from 19 May'}.
+    start and end are the first and last day of the window (both included)."""
     out = {}
     for m in months:
         first = pd.Timestamp(f"{m}-01")
-        last = first + pd.offsets.MonthEnd(0) + pd.Timedelta(hours=23, minutes=59, seconds=59)
-        if start is not None and start > first:
+        last = first + pd.offsets.MonthEnd(0)
+        if start is not None and pd.Timestamp(start).normalize() > first:
             out[m] = f"from {first_full_day(start):%d %b}"
-        elif end is not None and end < last:
-            out[m] = f"until {end:%d %b}"
+        elif end is not None and pd.Timestamp(end).normalize() < last:
+            out[m] = f"until {pd.Timestamp(end):%d %b}"
         else:
             out[m] = ""
     return out
@@ -77,6 +43,7 @@ def month_status(months, start, end):
 
 def first_full_day(start):
     """The first calendar day the window covers completely."""
+    start = pd.Timestamp(start)
     return start.normalize() if start == start.normalize() else start.normalize() + pd.Timedelta(days=1)
 
 QUERIES = {
@@ -90,7 +57,7 @@ QUERIES = {
     "usable_by_month": """
         SELECT d.district_key, d.district, d.governorate, dt.year_month,
                count(*) FILTER (WHERE f.is_usable_day) AS usable_days,
-               count(*) FILTER (WHERE f.day_coverage >= 0.5) AS covered_days,
+               count(*) FILTER (WHERE f.is_covered_day) AS covered_days,
                count(*) AS days_with_an_image
         FROM fact_image_district f JOIN dim_district d USING (district_key) JOIN dim_date dt USING (date_key)
         WHERE f.is_day_representative GROUP BY ALL ORDER BY d.district, dt.year_month""",
@@ -106,15 +73,15 @@ QUERIES = {
         FROM dim_image GROUP BY 1 ORDER BY sort_key""",
     "cloud_agreement": f"""
         SELECT (day_cloud <= {MAX_CLOUD}) AS image_clear, (weather_cloud <= {MAX_CLOUD}) AS model_clear, count(*) AS district_days
-        FROM fact_image_district WHERE is_day_representative AND day_coverage >= 0.5 AND weather_cloud IS NOT NULL
+        FROM fact_image_district WHERE is_day_representative AND is_covered_day AND weather_cloud IS NOT NULL
         GROUP BY ALL ORDER BY ALL""",
     "cloud_correlation": """
         SELECT round(corr(day_cloud, weather_cloud), 3) AS pearson_r, count(*) AS district_days,
                round(avg(day_cloud), 1) AS mean_image_cloud, round(avg(weather_cloud), 1) AS mean_model_cloud
-        FROM fact_image_district WHERE is_day_representative AND day_coverage >= 0.5 AND weather_cloud IS NOT NULL""",
+        FROM fact_image_district WHERE is_day_representative AND is_covered_day AND weather_cloud IS NOT NULL""",
     "cloud_points": """
         SELECT district_key, round(day_cloud)::INT AS image_cloud, round(weather_cloud)::INT AS model_cloud
-        FROM fact_image_district WHERE is_day_representative AND day_coverage >= 0.5 AND weather_cloud IS NOT NULL
+        FROM fact_image_district WHERE is_day_representative AND is_covered_day AND weather_cloud IS NOT NULL
         ORDER BY ALL""",
     "platforms": """SELECT platform, count(*) AS images FROM dim_image GROUP BY 1 ORDER BY 1""",
     "quarantine": """SELECT source, check_name, count(*) AS rows FROM quarantine GROUP BY ALL ORDER BY ALL""",
@@ -124,7 +91,6 @@ QUERIES = {
 def read_tables(path=WAREHOUSE):
     with duckdb.connect(str(path), read_only=True) as con:
         con.execute("SET TimeZone = 'UTC'")
-        limit_to_window(con)
         return {name: con.execute(sql).df() for name, sql in QUERIES.items()}
 
 

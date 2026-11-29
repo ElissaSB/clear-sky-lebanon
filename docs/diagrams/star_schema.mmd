@@ -7,11 +7,15 @@ erDiagram
     varchar district_key FK
     int date_key FK
     double item_coverage "share of district covered by this item"
-    double day_coverage "union of the day's items"
-    double day_cloud "overlap counted once"
+    double day_coverage "largest single-image coverage that day"
+    double day_cloud "cloud of the representative image"
     int n_items_day
     bool is_day_representative "one per district and date"
-    bool is_usable_day "coverage >= 0.5 and cloud <= 20"
+    bool is_covered_day "an image covers >= 50 percent"
+    bool is_usable_day "approved rule: covered and cloud <= 20"
+    double day_coverage_union "alternative, comparison only"
+    double day_cloud_union "alternative, comparison only"
+    bool is_usable_day_union "alternative, comparison only"
     double weather_cloud "Open-Meteo, nearest UTC hour"
     timestamptz weather_hour_utc
   }

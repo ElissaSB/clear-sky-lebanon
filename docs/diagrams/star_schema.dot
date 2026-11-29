@@ -9,11 +9,13 @@ digraph star {
     <tr><td align="left">district_key</td><td align="left"><i>FK  varchar</i></td></tr>
     <tr><td align="left">date_key</td><td align="left"><i>FK  int</i></td></tr>
     <tr><td align="left">item_coverage</td><td align="left"><i>share of the district covered by this item</i></td></tr>
-    <tr><td align="left">day_coverage</td><td align="left"><i>union of the day's items</i></td></tr>
-    <tr><td align="left">day_cloud</td><td align="left"><i>overlap counted once</i></td></tr>
+    <tr><td align="left">day_coverage</td><td align="left"><i>largest single-image coverage that day</i></td></tr>
+    <tr><td align="left">day_cloud</td><td align="left"><i>cloud of the representative image</i></td></tr>
     <tr><td align="left">n_items_day</td><td align="left"><i>int</i></td></tr>
     <tr><td align="left">is_day_representative</td><td align="left"><i>one per district and date</i></td></tr>
-    <tr><td align="left">is_usable_day</td><td align="left"><i>coverage &gt;= 0.5 and cloud &lt;= 20</i></td></tr>
+    <tr><td align="left">is_covered_day</td><td align="left"><i>an image covers &gt;= 50 %</i></td></tr>
+    <tr><td align="left">is_usable_day</td><td align="left"><i>approved rule: covered and cloud &lt;= 20 %</i></td></tr>
+    <tr><td align="left">*_union (3 columns)</td><td align="left"><i>alternative, comparison only</i></td></tr>
     <tr><td align="left">weather_cloud</td><td align="left"><i>Open-Meteo, nearest UTC hour</i></td></tr>
     <tr><td align="left">weather_hour_utc</td><td align="left"><i>timestamptz</i></td></tr>
     <tr><td bgcolor="#eef4fa" colspan="2" align="left"><i>grain: one Sentinel-2 item x one district it overlaps</i></td></tr>
@@ -45,7 +47,7 @@ digraph star {
     <tr><td align="left">date, year, month, day</td><td align="left"><i>calendar</i></td></tr>
     <tr><td align="left">year_month, weekday</td><td align="left"><i>varchar</i></td></tr>
     <tr><td align="left">is_weekend</td><td align="left"><i>bool</i></td></tr>
-    <tr><td bgcolor="#eef4fa" colspan="2" align="left"><i>complete calendar, first to last date</i></td></tr>
+    <tr><td bgcolor="#eef4fa" colspan="2" align="left"><i>every day of the observation window</i></td></tr>
   </table>>];
 
   dim_image -> fact; dim_district -> fact; dim_date -> fact;

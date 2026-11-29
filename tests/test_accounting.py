@@ -68,7 +68,8 @@ def test_date_dimension_is_a_complete_calendar(data_dir, fake_pipeline):
     fake_pipeline("first")
     n_days, first_day, last_day, n_images_days = sql(data_dir, """
         SELECT count(*), min(date), max(date), (SELECT count(DISTINCT date_key) FROM fact_image_district) FROM dim_date""")[0]
-    assert (str(first_day), str(last_day), n_days) == ("2026-10-05", "2026-10-15", 11)     # Oct 5..15, no gaps
+    # the whole observation window, days without any image included (19 May - 20 Nov 2026, no gaps)
+    assert (str(first_day), str(last_day), n_days) == ("2026-05-19", "2026-11-20", 186)
     assert n_images_days == 3                                                              # only 3 days have images
 
 

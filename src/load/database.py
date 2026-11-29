@@ -19,6 +19,14 @@ CREATE TABLE IF NOT EXISTS run_log (
     items_extracted INTEGER, fact_rows INTEGER, quarantined INTEGER, status VARCHAR, message VARCHAR,
     items_loaded INTEGER, items_left_out INTEGER);
 """
+EVIDENCE_DDL = """
+CREATE TABLE IF NOT EXISTS quality_results (
+    run_id VARCHAR, step VARCHAR, test VARCHAR, severity VARCHAR, passed BOOLEAN, detail VARCHAR);
+CREATE TABLE IF NOT EXISTS join_metrics (
+    run_id VARCHAR, join_name VARCHAR, metric VARCHAR, value VARCHAR);
+CREATE TABLE IF NOT EXISTS source_profile (
+    run_id VARCHAR, source VARCHAR, stage VARCHAR, metric VARCHAR, value VARCHAR);
+"""
 # columns added after the first version: a warehouse built earlier (e.g. kept by the daily workflow) is upgraded
 RUN_LOG_NEW_COLUMNS = ["items_loaded", "items_left_out"]
 
@@ -34,6 +42,7 @@ def connect(path=WAREHOUSE):
     con = duckdb.connect(str(path))
     con.execute("SET TimeZone = 'UTC'")
     con.execute(STAGING_DDL)
+    con.execute(EVIDENCE_DDL)
     for column in RUN_LOG_NEW_COLUMNS:
         con.execute(f"ALTER TABLE run_log ADD COLUMN IF NOT EXISTS {column} INTEGER")
     return con
@@ -146,10 +155,36 @@ def end_run(con, run_id, ended, status, message="", items=None, fact_rows=None, 
                 [ended, status, message, items, fact_rows, quarantined, items_loaded, items_left_out, run_id])
 
 
-def build_star_schema(con, districts, images, fact):
+def save_evidence(con, run_id, quality=(), joins=None, profile=None):
+    """Keep what a run checked: every data-test result, the join row counts and the source profile.
+
+    Rows of the same run are replaced, so saving twice changes nothing. Kept for failed runs too.
+    """
+    for table in ["quality_results", "join_metrics", "source_profile"]:
+        con.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
+    if quality:
+        con.executemany("INSERT INTO quality_results VALUES (?, ?, ?, ?, ?, ?)",
+                        [[run_id, step, test, severity, passed, detail] for step, test, severity, passed, detail in quality])
+    for join_name, values in (joins or {}).items():
+        if not values:
+            continue
+        con.executemany("INSERT INTO join_metrics VALUES (?, ?, ?, ?)",
+                        [[run_id, join_name, k, str(v)] for k, v in values.items()])
+    rows = [[run_id, source, stage, metric, str(value)]
+            for (source, stage), metrics in (profile or {}).items() for metric, value in metrics.items()]
+    if rows:
+        con.executemany("INSERT INTO source_profile VALUES (?, ?, ?, ?, ?)", rows)
+
+
+def build_star_schema(con, districts, images, fact, window_start, window_end):
     """Rebuild the dimensions and the fact table from the current staging data.
 
     CREATE OR REPLACE makes loading idempotent: running the pipeline twice gives the same tables.
+    Grains: dim_district one row per district; dim_image one row per Sentinel-2 item in the star schema;
+    dim_date one row per calendar day of the observation window (days without any image included);
+    fact_image_district one row per (item, district) that overlap.
+    Keys are checked by the warehouse tests inside the same transaction (DuckDB foreign keys would block
+    CREATE OR REPLACE of a referenced table, so the relationships are tested instead of declared).
     """
     con.register("districts_df", _plain(districts))
     con.register("images_df", _plain(images))
@@ -162,20 +197,23 @@ def build_star_schema(con, districts, images, fact):
         CREATE OR REPLACE TABLE dim_image AS
         SELECT id AS image_key, platform, tile, acquired, created, generation_time, cloud_cover,
                nodata_pct, delay_h, processing_h FROM images_df""")
-    # a complete calendar from the first to the last acquisition date, so that days and months without
-    # any usable image still exist in the date dimension (they count as 0, they do not disappear)
+    # a complete calendar of the observation window, so that days and months without any usable image still
+    # exist in the date dimension (they count as 0, they do not disappear)
     con.execute("""
         CREATE OR REPLACE TABLE dim_date AS
-        WITH span AS (SELECT min(acq_date) AS first_day, max(acq_date) AS last_day FROM fact_df)
         SELECT CAST(strftime(d, '%Y%m%d') AS INTEGER) AS date_key, CAST(d AS DATE) AS date,
                year(d) AS year, month(d) AS month, strftime(d, '%Y-%m') AS year_month,
                dayofmonth(d) AS day, dayname(d) AS weekday, isodow(d) IN (6, 7) AS is_weekend
-        FROM span, range(span.first_day, span.last_day + INTERVAL 1 DAY, INTERVAL 1 DAY) AS t(d)""")
+        FROM range(CAST(? AS DATE), CAST(? AS DATE) + INTERVAL 1 DAY, INTERVAL 1 DAY) AS t(d)""",
+                [window_start, window_end])
     con.execute("""
         CREATE OR REPLACE TABLE fact_image_district AS
         SELECT image_key, district_key, CAST(strftime(acq_date, '%Y%m%d') AS INTEGER) AS date_key,
-               item_coverage, day_coverage, day_cloud, n_items_day, is_day_representative,
-               is_usable_day, weather_cloud, weather_hour_utc FROM fact_df""")
+               item_coverage, day_coverage, day_cloud, n_items_day, is_day_representative, is_covered_day,
+               is_usable_day, day_coverage_union, day_cloud_union, is_usable_day_union,
+               weather_cloud, weather_hour_utc FROM fact_df""")
+    con.execute("CREATE OR REPLACE TABLE analysis_window AS SELECT CAST(? AS DATE) AS first_day, "
+                "CAST(? AS DATE) AS last_day", [window_start, window_end])
     con.unregister("districts_df")
     con.unregister("images_df")
     con.unregister("fact_df")
