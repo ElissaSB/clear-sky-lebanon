@@ -53,10 +53,14 @@ def extract(run_id, points, start, end, session=None):
         data = r.json()
         locations = data if isinstance(data, list) else [data]     # several points return a list
         path = out_dir / f"cloud_cover_{chunk_start:%Y-%m}.json"
-        path.write_bytes(r.content)
-        points_file(path).write_text(json.dumps({"adm1_pcode": list(points["adm1_pcode"])}))
+        path.write_bytes(r.content)                 # the response body exactly as received
+        # which governorate each location of the response belongs to (same order as the request); the
+        # staging step checks the returned coordinates against these points instead of trusting the order
+        points_file(path).write_text(json.dumps({"adm1_pcode": list(points["adm1_pcode"]),
+                                                 "lat": [float(v) for v in points["lat"]],
+                                                 "lon": [float(v) for v in points["lon"]]}))
         n_rows = sum(len(loc["hourly"]["time"]) for loc in locations)
-        manifest.record("open_meteo", r.url, path, n_rows, run_id)
+        manifest.record("open_meteo", r.url, path, n_rows, run_id, params=params, status=r.status_code)
         files.append(path)
         log.info("Open-Meteo %s..%s: %d hourly rows for %d points", chunk_start, chunk_end, n_rows, len(locations))
         pause()
