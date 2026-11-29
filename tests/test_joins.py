@@ -30,7 +30,11 @@ def test_two_satellites_same_day_count_once(data_dir):
         item("S2B_x", whole, "2026-10-08T08:31:00Z", "2026-10-08T15:00:00Z", cloud=10, platform="sentinel-2b")])
     fact = joins.district_days(items, districts)
     assert fact.groupby(["district_key", "acq_date"])["is_day_representative"].sum().eq(1).all()
-    assert fact["day_cloud"].round(6).eq(20).all()          # area-weighted mean of 30 and 10
+    # approved rule: each image on its own; the clearest covering image (S2B, 10 %) represents the day
+    reps = fact[fact["is_day_representative"]]
+    assert reps["image_key"].eq("S2B_x").all() and reps["day_cloud"].eq(10).all() and reps["is_usable_day"].all()
+    # alternative (union of the day's footprints): area-weighted mean of 30 and 10, counting each km2 once
+    assert fact["day_cloud_union"].round(6).eq(20).all()
 
 
 def test_half_covered_district_is_not_usable(data_dir):

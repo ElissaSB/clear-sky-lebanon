@@ -11,9 +11,9 @@ import run_pipeline
 from src.extract import earth_search, hdx, manifest, open_meteo
 from src.load import database
 from src.transform import districts as district_step
-from src.transform import staging
+from src.transform import profile, staging
 
-MODULES = [run_pipeline, earth_search, hdx, manifest, open_meteo, database, district_step, staging]
+MODULES = [run_pipeline, earth_search, hdx, manifest, open_meteo, database, district_step, staging, profile]
 
 
 @pytest.fixture

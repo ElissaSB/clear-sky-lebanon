@@ -26,4 +26,5 @@ def test_every_dashboard_callback_works(data_dir, monkeypatch, tmp_path):
     result = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_dashboard.py")], capture_output=True,
                             text=True, env={**os.environ, "CLEAR_SKY_DATA": str(tmp_path)}, cwd=ROOT)
     assert result.returncode == 0, result.stderr[-2000:]
-    assert "OK: 208 callback calls" in result.stdout
+    assert "OK:" in result.stdout and "cloud limits [10, 20, 30, 50] (default 20 %)" in result.stdout
+    assert "numbers equal SQL" in result.stdout
