@@ -1,49 +1,107 @@
 # Source profiling
 
-Written by `python -m src.transform.profile` on 2026-11-28 19:53 UTC, from the raw files in `data/raw/`, before cleaning.
+Written by `python -m src.transform.profile` on 2026-11-29 15:13 UTC, from the raw files in `data/raw/`, before cleaning.
 
 ## Source 1: Earth Search (Sentinel-2 L2A items)
 
 | check | result |
 |---|---|
-| pages | 11 |
-| features saved (re-reads included) | 743 |
-| distinct item ids | 728 |
-| repeated reads of an id | 15 |
+| pages | 9 |
+| features saved (re-reads included) | 739 |
+| distinct item ids | 739 |
+| repeated reads of an id | 0 |
+| features without an id | 0 |
+| items missing a required field | 0 |
 | items with cloud cover outside 0-100 | 0 |
 | items with no-data % outside 0-100 | 0 |
-| items 95 % or more empty | 4 |
+| items 95 % or more empty | 2 |
 | items indexed before they were acquired | 0 |
 | items with a missing or invalid footprint | 0 |
+| first acquisition | 2026-05-19 08:30:24.818000+00:00 |
+| last acquisition | 2026-11-20 08:31:01.431000+00:00 |
+| first created | 2026-05-19 13:44:28.978000+00:00 |
+| last created | 2026-11-21 10:58:59.553000+00:00 |
+| platform sentinel-2a | 240 |
+| platform sentinel-2b | 247 |
+| platform sentinel-2c | 252 |
+| tile MGRS-36SXB | 57 |
+| tile MGRS-36SXC | 58 |
+| tile MGRS-36SXD | 57 |
+| tile MGRS-36SYB | 112 |
+| tile MGRS-36SYC | 59 |
+| tile MGRS-36SYD | 56 |
+| tile MGRS-37SBS | 112 |
+| tile MGRS-37SBT | 114 |
+| tile MGRS-37SBU | 114 |
+| cloud cover [0, 10) | 462 |
+| cloud cover [10, 20) | 103 |
+| cloud cover [20, 30) | 49 |
+| cloud cover [30, 50) | 53 |
+| cloud cover [50, 80) | 41 |
+| cloud cover [80, 95) | 20 |
+| cloud cover [95, 100) | 11 |
+| cloud cover min | 0.0 |
+| cloud cover p25 | 0.046 |
+| cloud cover median | 4.296 |
+| cloud cover p75 | 19.008 |
+| cloud cover max | 99.997 |
+| no-data % [0, 10) | 464 |
+| no-data % [10, 20) | 35 |
+| no-data % [20, 30) | 1 |
+| no-data % [30, 50) | 58 |
+| no-data % [50, 80) | 62 |
+| no-data % [80, 95) | 117 |
+| no-data % [95, 100) | 2 |
+| no-data % min | 0.0 |
+| no-data % p25 | 0.0 |
+| no-data % median | 0.069 |
+| no-data % p75 | 38.941 |
+| no-data % max | 98.934 |
 
 | column | type | missing | distinct | min | max |
 |---|---|---|---|---|---|
-| id | str | 0 | 728 | S2A_36SXB_20260605_0_L2A | S2C_37SBU_20261127_1_L2A |
-| datetime | str | 0 | 728 | 2026-05-29T08:30:23.206000Z | 2026-11-27T08:21:05.477000Z |
-| created | str | 0 | 728 | 2026-05-29T13:47:58.965Z | 2026-11-27T12:28:53.095Z |
-| updated | str | 0 | 728 | 2026-05-29T13:47:58.965Z | 2026-11-27T12:28:53.095Z |
-| s2:generation_time | str | 0 | 116 | 2026-05-29T12:20:19.000000Z | 2026-11-27T11:02:48.000000Z |
+| id | str | 0 | 739 | S2A_36SXB_20260526_0_L2A | S2C_37SBU_20261120_0_L2A |
+| datetime | str | 0 | 739 | 2026-05-19T08:30:24.818000Z | 2026-11-20T08:31:01.431000Z |
+| created | str | 0 | 739 | 2026-05-19T13:44:28.978Z | 2026-11-21T10:58:59.553Z |
+| updated | str | 0 | 739 | 2026-05-19T13:44:28.978Z | 2026-11-21T10:58:59.553Z |
+| s2:generation_time | str | 0 | 117 | 2026-05-19T12:20:54.000000Z | 2026-11-20T11:53:04.000000Z |
 | platform | str | 0 | 3 | sentinel-2a | sentinel-2c |
 | grid:code | str | 0 | 9 | MGRS-36SXB | MGRS-37SBU |
-| eo:cloud_cover | float | 0 | 724 | 0.0 | 99.996555 |
-| s2:nodata_pixel_percentage | float | 0 | 410 | 0.0 | 98.934096 |
+| eo:cloud_cover | float | 0 | 735 | 0.0 | 99.996555 |
+| s2:nodata_pixel_percentage | float | 0 | 415 | 0.0 | 98.934096 |
 
 ## Source 2: Open-Meteo (hourly cloud cover)
 
 | check | result |
 |---|---|
 | responses | 7 |
-| hourly rows saved (re-reads included) | 35136 |
-| distinct governorate-hours | 35136 |
+| hourly rows saved (re-reads included) | 35712 |
+| distinct governorate-hours | 35712 |
 | repeated reads of a governorate-hour | 0 |
+| governorates | 8 |
 | rows with no cloud cover value | 0 |
 | rows with cloud cover outside 0-100 | 0 |
-| rows with cloud cover exactly 0 | 10673 |
+| rows with cloud cover exactly 0 | 10632 |
+| rows with an invalid time | 0 |
+| first hour | 2026-05-19 00:00:00+00:00 |
+| last hour | 2026-11-20 23:00:00+00:00 |
+| cloud cover [0, 10) | 13041 |
+| cloud cover [10, 20) | 1681 |
+| cloud cover [20, 30) | 2180 |
+| cloud cover [30, 50) | 6588 |
+| cloud cover [50, 80) | 7575 |
+| cloud cover [80, 95) | 2084 |
+| cloud cover [95, 100) | 2563 |
+| cloud cover min | 0.0 |
+| cloud cover p25 | 0.0 |
+| cloud cover median | 33.0 |
+| cloud cover p75 | 60.0 |
+| cloud cover max | 100.0 |
 
 | column | type | missing | distinct | min | max |
 |---|---|---|---|---|---|
 | adm1_pcode | str | 0 | 8 | LB1 | LB8 |
-| time | str | 0 | 4392 | 2026-05-29T00:00 | 2026-11-27T23:00 |
+| time | str | 0 | 4464 | 2026-05-19T00:00 | 2026-11-20T23:00 |
 | cloud_cover | int | 0 | 101 | 0 | 100 |
 | grid_lat | float | 0 | 8 | 33.283474 | 34.577972 |
 | grid_lon | float | 0 | 8 | 35.30158 | 36.252636 |
@@ -57,7 +115,9 @@ Written by `python -m src.transform.profile` on 2026-11-28 19:53 UTC, from the r
 | polygons | 8 |
 | coordinate system | EPSG:4326 |
 | invalid geometries | 0 |
+| empty geometries | 0 |
 | rows whose adm1_pcode repeats an earlier row | 0 |
+| distinct adm1_pcode | 8 |
 
 | column | type | missing | distinct | min | max |
 |---|---|---|---|---|---|
@@ -90,7 +150,9 @@ Written by `python -m src.transform.profile` on 2026-11-28 19:53 UTC, from the r
 | polygons | 26 |
 | coordinate system | EPSG:4326 |
 | invalid geometries | 0 |
+| empty geometries | 0 |
 | rows whose adm2_pcode repeats an earlier row | 0 |
+| distinct adm2_pcode | 26 |
 
 | column | type | missing | distinct | min | max |
 |---|---|---|---|---|---|
@@ -128,8 +190,11 @@ Written by `python -m src.transform.profile` on 2026-11-28 19:53 UTC, from the r
 | polygons | 1627 |
 | coordinate system | EPSG:4326 |
 | invalid geometries | 0 |
+| empty geometries | 0 |
 | rows whose adm3_pcode repeats an earlier row | 16 |
+| distinct adm3_pcode | 1611 |
 | placeholder polygons (code 0 or name 'Conflict') | 17 |
+| distinct adm2_pcode (districts) | 27 |
 
 | column | type | missing | distinct | min | max |
 |---|---|---|---|---|---|
@@ -164,3 +229,59 @@ Written by `python -m src.transform.profile` on 2026-11-28 19:53 UTC, from the r
 | adm3_ref_n | str | 0 | 1546 | AAbdelli | Zrariyeh |
 | center_lat | float | 0 | 1626 | 33.06194944 | 34.67702765 |
 | center_lon | float | 0 | 1627 | 35.12259165 | 36.5832163 |
+
+## After staging
+
+### earth_search
+
+| check | result |
+|---|---|
+| rows | 739 |
+| distinct id | 739 |
+| items quarantined by an item test | 0 |
+| missing id | 0 |
+| missing acquired | 0 |
+| missing created | 0 |
+| missing updated | 0 |
+| missing generation_time | 0 |
+| missing platform | 0 |
+| missing tile | 0 |
+| missing cloud_cover | 0 |
+| missing nodata_pct | 0 |
+| missing footprint_wkt | 0 |
+| missing raw_file | 0 |
+| first acquisition | 2026-05-19 11:30:24.818000+03:00 |
+| last acquisition | 2026-11-20 10:31:01.431000+02:00 |
+| cloud cover [0, 10) | 462 |
+| cloud cover [10, 20) | 103 |
+| cloud cover [20, 30) | 49 |
+| cloud cover [30, 50) | 53 |
+| cloud cover [50, 80) | 41 |
+| cloud cover [80, 95) | 20 |
+| cloud cover [95, 100) | 11 |
+| cloud cover min | 0.0 |
+| cloud cover p25 | 0.046 |
+| cloud cover median | 4.296 |
+| cloud cover p75 | 19.008 |
+| cloud cover max | 99.997 |
+
+### open_meteo
+
+| check | result |
+|---|---|
+| rows | 35712 |
+| distinct governorate-hours | 35712 |
+| missing cloud_cover (not published) | 0 |
+| rows quarantined | 0 |
+| governorates | 8 |
+| first hour | 2026-05-19 03:00:00+03:00 |
+| last hour | 2026-11-21 01:00:00+02:00 |
+
+### hdx lbn_admin3
+
+| check | result |
+|---|---|
+| rows | 1627 |
+| real cadastres | 1610 |
+| placeholders (quarantined) | 17 |
+| districts referenced | 27 |

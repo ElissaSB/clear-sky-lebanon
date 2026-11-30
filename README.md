@@ -49,7 +49,7 @@ source .venv/bin/activate                # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 
-pytest -q                                                              # 66 tests, no internet needed
+pytest -q                                                              # 68 tests, no internet needed
 CLEAR_SKY_DATA=data_pilot python run_pipeline.py --start 2026-10-01 --end 2026-10-31   # pilot month, own folder
 python run_pipeline.py --start 2026-05-19 --end 2026-11-20             # backfill of the observation window
 python run_pipeline.py                                                 # incremental (watermark - 2 days)
@@ -79,7 +79,7 @@ and the README commands on macOS.
 
 | Folder | What it does |
 |---|---|
-| `src/extract/` | Downloads the three sources and saves every response body untouched in `data/raw/` (every Earth Search page, every Open-Meteo month, the HDX zip and the HDX dataset metadata), with a line in `data/raw/manifest.jsonl`: source, URL, request parameters, HTTP status, time, record count (per layer for the HDX zip), bytes, SHA-256. Earth Search is incremental: watermark on `created`, re-reads the last two days, stops after 1,000 pages, warns if fewer items arrive than the API announced. Open-Meteo is asked only for complete past UTC days. All requests: honest User-Agent with contact addresses, timeouts, retries with exponential backoff on 429 and 5xx, one request per second. |
+| `src/extract/` | Downloads the three sources and saves every response body untouched in `data/raw/` (every Earth Search page, every Open-Meteo month, the HDX zip and the HDX dataset metadata), with a line in `data/raw/manifest.jsonl`: source, URL, request parameters, HTTP status, time, record count (per layer for the HDX zip), bytes, SHA-256. Earth Search is incremental: watermark on `created`, re-reads the last two days, stops after 1,000 pages, and fails the run (nothing loaded, watermark kept) if fewer items arrive than the API announced. Open-Meteo is asked only for complete past UTC days. All requests: honest User-Agent with contact addresses, timeouts, retries with exponential backoff on 429 and 5xx, one request per second. |
 | `src/transform/profile.py` | Profiles every source in every run: the raw files before cleaning (records, columns, types, missing values, duplicate keys, invalid values, ranges, distributions, invalid geometries) and the staging tables after it. Saved as JSON (`data/processed/profile/`) and in the `source_profile` table. |
 | `src/transform/districts.py` | Builds the 26 districts once from the cadastres (placeholder polygons flagged and quarantined), in UTM 36N, and links each district to the governorate that contains most of it (spatially, not by code). Rebuilt only when the HDX zip changes. |
 | `src/transform/staging.py` | Turns raw files into typed tables: UTC times, numbers, newest version of each id (deterministic), records without an id or with an unreadable geometry kept separately so they are quarantined one by one. |
@@ -90,12 +90,13 @@ and the README commands on macOS.
 | `src/load/mongo.py` | Bonus: raw Earth Search JSON in MongoDB (one document per item, newest version kept) and an aggregation: usable dates per tile and month. |
 | `dashboard/` | Dash app (`app.py`, style in `assets/style.css`); reads only the warehouse, no map tiles from the internet. |
 | `scripts/` | `verify_project.py` (checks, audit, fingerprints), `methodology.py`, `check_dashboard.py` (every callback vs SQL), `browser_check.py` (real browser, 4 screen sizes, screenshots), `final_results.py` (consolidated results). |
-| `.github/workflows/` | `ci.yml`: tests and a small live run on every push. `daily.yml`: the pipeline every day (state kept with the Actions cache). `mongo.yml`: the MongoDB extension after each daily run. `verify.yml`: the full verification, Linux and macOS. `snapshot.yml`: the fixed window on the live sources, data kept as an artifact. |
+| `.github/workflows/` | `ci.yml`: tests and a small live run on every push. `daily.yml`: the pipeline every day (state kept with the Actions cache). `mongo.yml`: the MongoDB extension after each daily run. `verify.yml`: the full verification, Linux and macOS. `snapshot.yml`: the fixed window on the live sources, data kept as an artifact. Steps run in bash with `pipefail`, so a failing command fails its step even inside a pipe. |
 
 ## Data tests, quarantine and row accounting
 
-A full run executes 66 pass/fail data tests (the exact list of each run is in `quality_results` and on the Pipeline health
-page), plus a few info counts that are reported but not counted as tests:
+A run that loads weather executes 66 pass/fail data tests; a run with no new weather to load (an incremental run once the
+window's weather is complete) skips the 7 weather-row tests and executes 59. The exact list of each run is in
+`quality_results` and on the Pipeline health page; a few info counts are reported but not counted as tests:
 
 | Severity | What happens | Examples |
 |---|---|---|
@@ -128,14 +129,16 @@ counting. Keys and relationships are tested inside the load transaction.
 
 `dashboard/app.py` reads only the DuckDB warehouse. One filter bar for every page: month, district, cloud limit
 (20 % = approved rule; 10, 30 and 50 % are marked exploratory), reset. A click on the map or the ranking chooses a district.
+The header shows the observation window, the latest acquisition in the warehouse and when the data was last refreshed.
+The map colour scale starts at 0, so equal colour steps are equal numbers of days.
 
 | Page | Shows |
 |---|---|
-| Overview | usable image days, districts with usable days, median catalogue delay, weather agreement; map of the 26 districts; ranking; monthly coverage |
+| Overview | usable district-days, districts with usable days, median catalogue delay, satellite–weather agreement; map of the 26 districts; ranking; monthly image availability |
 | District explorer | the chosen district: usable, covered and acquisition days, rank; calendar of every day of the window; cloud of covered days |
-| Catalogue delay | median, 90th percentile, share within 24 h; distribution; median by month; images over 72 h |
+| Catalogue delay | median, 90th percentile, share within 24 h, catalogue items (unique STAC items); distribution; median by month; catalogue items over 72 h |
 | Weather comparison | agreement matrix at the cloud limit, both cloud values, missing weather counted separately |
-| Pipeline health | latest run, data-test results, join row counts, source profile, quarantine, run history, watermark |
+| Pipeline health | latest run, data tests passed, records excluded by rules vs quarantined, watermark; where every record of each source went; tests by step; join row counts; full tables (tests, reasons, joins, profile, run history) folded |
 
 Months only partly inside the window are marked `*`.
 
@@ -145,7 +148,9 @@ Months only partly inside the window are marked `*`.
   raw files; `scripts/verify_project.py --fingerprint` / `--compare` compare row counts, content hashes and the answers
   (run_log and the evidence tables grow with each run and are left out). Also a pytest test.
 - **Incremental:** watermark on `created`, saved atomically and only after the star schema is committed; each run re-reads the
-  last two days. Limitation: `created` is set when an item is first indexed; a record changed later under the same id and
+  last two days. An answer with fewer items than Earth Search announced fails the run before staging. A record read again
+  with the same `updated` replaces the stored one (newest file wins), the same choice an offline rebuild makes, so staging
+  does not depend on the order of the runs. Limitation: `created` is set when an item is first indexed; a record changed later under the same id and
   older than the overlap would not be re-read.
 - **Failures:** a failed run is logged, rolls the star schema back and keeps the watermark; the next run reads the same items
   again (tested). Volume tests stop a run that would leave the warehouse with much less data.
@@ -154,7 +159,9 @@ Months only partly inside the window are marked `*`.
 
 ## Documents
 
-`docs/diagrams/` (architecture and star schema) and `docs/screenshots/` (dashboard pages, real warehouse).
+`docs/diagrams/` (architecture and star schema), `docs/screenshots/` (dashboard pages, real warehouse),
+`docs/PROFILING.md` (source profile), `docs/VERIFICATION.md` (how the project is verified and the results), and the report
+and slides.
 
 ## Credits
 

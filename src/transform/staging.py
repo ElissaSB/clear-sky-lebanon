@@ -56,7 +56,8 @@ def read_pages(pages):
 
 
 def latest_versions(items, run_id):
-    """Keep the most recent version of each id (deterministic: newest `updated`, then newest raw file).
+    """Keep the most recent version of each id (deterministic: newest `updated`, then newest raw file, the same
+    choice as the database upsert, where a later read with the same `updated` replaces the stored row).
 
     Records without an id are NOT collapsed into one: each stays a separate row so the item tests can
     quarantine every one of them. Row accounting is kept in .attrs.

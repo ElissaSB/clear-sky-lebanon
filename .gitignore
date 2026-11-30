@@ -15,3 +15,11 @@ venv/
 .DS_Store
 .idea/
 .vscode/
+
+# Folders and files written by the README and workflow commands
+data_*/
+evidence/
+shots/
+profile.md
+fp_*.json
+mongo_second.txt

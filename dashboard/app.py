@@ -52,6 +52,14 @@ def _df(con, sql, params=None):
         return pd.DataFrame()
 
 
+def _one(con, sql, params=None, default=0):
+    try:
+        row = con.execute(sql, params or []).fetchone()
+        return row if row is not None else default
+    except duckdb.CatalogException:          # a table that this warehouse does not have
+        return default
+
+
 def load():
     with duckdb.connect(str(WAREHOUSE), read_only=True) as con:
         con.execute("SET TimeZone = 'UTC'")
@@ -81,11 +89,17 @@ def load():
         join_metrics = _df(con, "SELECT * FROM join_metrics")
         profile = _df(con, "SELECT * FROM source_profile")
         n_staging = con.execute("SELECT count(*) FROM stg_s2_items").fetchone()[0]
+        n_outside_window = con.execute("SELECT count(*) FROM stg_s2_items WHERE CAST(acquired AS DATE) NOT BETWEEN ? "
+                                       "AND ?", [first, last]).fetchone()[0]
+        n_weather = _one(con, "SELECT count(*) FROM stg_weather", default=(0,))[0]
+        n_polygons, n_cadastres = _one(con, "SELECT count(*), sum(is_valid::INT) FROM stg_cadastres", default=(0, 0))
+        latest_image = con.execute("SELECT max(acquired) FROM dim_image").fetchone()[0]
     days["date"] = pd.to_datetime(days["date"])
     dates["date"] = pd.to_datetime(dates["date"])
     return dict(days=days, images=images, pairs=pairs, districts=districts, dates=dates, runs=runs,
                 quarantine=quarantine, quality=quality, joins=join_metrics, profile=profile,
-                n_staging=n_staging, window=(first, last))
+                n_staging=n_staging, n_outside_window=n_outside_window, n_weather=n_weather,
+                n_polygons=n_polygons, n_cadastres=n_cadastres or 0, latest_image=latest_image, window=(first, last))
 
 
 D = load()
@@ -102,6 +116,7 @@ PERIOD = f"{WINDOW_START.day} {WINDOW_START:%b} – {WINDOW_END.day} {WINDOW_END
 N_DAYS = len(DATES)
 SUCCESS = RUNS[RUNS["status"] == "success"]
 LAST_REFRESH = f"{SUCCESS.iloc[0]['ended']} UTC" if len(SUCCESS) else "no successful run"
+LATEST_IMAGE = f"{pd.Timestamp(D['latest_image']).tz_convert('UTC'):%d %b %Y}" if D["latest_image"] is not None else "–"
 
 
 def _bounds(geojson):
@@ -360,16 +375,16 @@ def filter_bar():
 
 
 overview_page = [
-    row(kpi("Usable image days", "o-usable",
+    row(kpi("Usable district-days", "o-usable",
             tip=f"District-days with an image covering ≥ {MIN_COVERAGE:.0%} of the district and cloud ≤ the limit. "
                 "Each district counts once per date."),
         kpi("Districts with usable days", "o-districts"),
         kpi("Median catalogue delay", "o-delay", tip="Earth Search record created − acquisition, one value per image."),
-        kpi("Weather agreement", "o-weather", tip="Covered district-days where Sentinel-2 and Open-Meteo give the same "
+        kpi("Satellite–weather agreement", "o-weather", tip="Covered district-days where Sentinel-2 and Open-Meteo give the same "
                                                   "clear / cloudy verdict at the cloud limit.")),
-    row(panel("District availability", graph("map"), grow=3, hint="click a district", panel_id="map"),
-        panel("District ranking", graph("ranking"), grow=2, hint="usable days · = tie")),
-    row(panel("Monthly coverage", graph("monthly"), hint="* partial month", panel_id="monthly")),
+    row(panel("Usable district-days by district", graph("map"), grow=3, hint="click a district", panel_id="map"),
+        panel("District ranking", graph("ranking"), grow=2, hint="usable / covered days · click a bar")),
+    row(panel("Monthly image availability", graph("monthly"), hint="* partial month", panel_id="monthly")),
 ]
 
 explorer_page = [
@@ -377,7 +392,7 @@ explorer_page = [
              children="Choose a district on the map or in the filter bar."),
     html.Div(id="x-body", children=[
         html.Div([html.H2(id="x-name"), html.Span(id="x-gov", className="x-gov")], className="x-head"),
-        row(kpi("Usable image days", "x-usable"), kpi("Covered days", "x-covered",
+        row(kpi("Usable days", "x-usable"), kpi("Covered days", "x-covered",
                                                        tip=f"An image covers ≥ {MIN_COVERAGE:.0%} of the district."),
             kpi("Acquisition days", "x-acq", tip="Dates with any image over the district."),
             kpi("National rank", "x-rank")),
@@ -387,18 +402,18 @@ explorer_page = [
 ]
 
 delay_page = [
-    row(kpi("Median delay", "d-median"), kpi("90th percentile", "d-p90"), kpi("Within 24 hours", "d-24"),
-        kpi("Images", "d-n", tip="Each Sentinel-2 item counted once, however many districts it covers.")),
-    row(panel("Catalogue delay", graph("d-hist"), grow=3, hint="images by hours to appear in Earth Search"),
+    row(kpi("Median catalogue delay", "d-median"), kpi("90th percentile", "d-p90"), kpi("In catalogue within 24 h", "d-24"),
+        kpi("Catalogue items", "d-n", tip="Each unique STAC item counted once, however many districts it covers.")),
+    row(panel("Catalogue delay", graph("d-hist"), grow=3, hint="catalogue items by hours to appear in Earth Search"),
         panel("Median by month", graph("d-month"), grow=2, hint="bars = median · line = 90th percentile")),
-    row(panel("Images over 72 hours", html.Div(id="d-outliers"), hint="kept in every statistic")),
+    row(panel("Catalogue items over 72 hours", html.Div(id="d-outliers"), hint="kept in every statistic")),
 ]
 
 weather_page = [
     row(kpi("Compared district-days", "w-n"), kpi("Agree", "w-agree"), kpi("Disagree", "w-disagree"),
         kpi("Missing weather", "w-missing", tip="Covered district-days without a weather value: left out, never 0 %.")),
-    row(panel("Weather agreement", graph("w-matrix"), grow=2, hint="clear = cloud ≤ limit"),
-        panel("Both cloud values", graph("w-density"), grow=3, hint="dotted = same value")),
+    row(panel("Sentinel-2 vs Open-Meteo verdict", graph("w-matrix"), grow=2, hint="clear = cloud ≤ limit"),
+        panel("Cloud cover: image vs weather model", graph("w-density"), grow=3, hint="dotted = same value")),
     html.Details([html.Summary("About these values"), html.P(
         "Sentinel-2: eo:cloud_cover of the image that represents the district-day (a value for the whole tile). "
         "Open-Meteo: modelled cloud cover at one point per governorate, at the UTC hour nearest to that image. "
@@ -406,33 +421,146 @@ weather_page = [
         className="details"),
 ]
 
+# ---------------------------------------------------------------- pipeline health: where every record went
+RULE = QUAR["check_name"].str.startswith("rule:") if len(QUAR) else pd.Series(dtype=bool)
+EXCLUDED = QUAR[RULE] if len(QUAR) else QUAR          # valid records that the business rules leave out
+QUARANTINED = QUAR[~RULE] if len(QUAR) else QUAR      # records that failed a data test
+N_EXCLUDED = int(EXCLUDED["records"].sum()) + int(D["n_outside_window"]) if len(QUAR) else int(D["n_outside_window"])
+N_QUARANTINED = int(QUARANTINED["records"].sum()) if len(QUARANTINED) else 0
+
+
+def _records(frame, source, rule=None):
+    part = frame[frame["source"] == source] if len(frame) else frame
+    if rule is not None and len(part):
+        part = part[part["check_name"].str.contains(rule, regex=False)]
+    return int(part["records"].sum()) if len(part) else 0
+
+
+def accounting():
+    """Per source: total records = used + excluded by a rule + quarantined (failed a test)."""
+    es_q = _records(QUARANTINED, "earth_search")
+    return [
+        ("Earth Search items", [("in the star schema", len(IMAGES), "used"),
+                                ("outside Lebanon", _records(EXCLUDED, "earth_search", "no Lebanese district"), "excluded"),
+                                (f"≥ {MAX_NODATA:.0f} % empty", _records(EXCLUDED, "earth_search", "almost-empty"), "excluded"),
+                                ("acquired outside the window", int(D["n_outside_window"]), "excluded"),
+                                ("failed a test", es_q, "quarantined")]),
+        ("Open-Meteo hourly rows", [("in staging", int(D["n_weather"]), "used"),
+                                    ("failed a test", _records(QUARANTINED, "open_meteo"), "quarantined")]),
+        ("HDX polygons", [("real cadastres", int(D["n_cadastres"]), "used"),
+                          ("placeholders (code 0)", _records(QUARANTINED, "hdx"), "quarantined")]),
+    ]
+
+
+FLOW_COLOURS = {"used": TEAL, "excluded": "#b9c4cf", "quarantined": ACCENT}
+
+
+def flow_card(title, parts):
+    total = sum(n for _, n, _ in parts)
+    bar = [html.Div(className="seg", title=f"{label}: {n:,}",
+                    style={"flex": f"{n} 0 0", "minWidth": "3px", "background": FLOW_COLOURS[kind]})
+           for label, n, kind in parts if n]
+    legend = [html.Div([html.Span(className="dot", style={"background": FLOW_COLOURS[kind]}),
+                        html.Span(label, className="flow-label"), html.Span(f"{n:,}", className="flow-n")],
+                       className="flow-row" + ("" if n else " zero")) for label, n, kind in parts]
+    return html.Div([html.Div(title, className="kpi-label"), html.Div(f"{total:,}", className="kpi-value"),
+                     html.Div(bar, className="flow-bar"), html.Div(legend, className="flow-legend")],
+                    className="kpi flow")
+
+
+def tests_by_step():
+    if TESTS.empty:
+        return html.P("No test results in this warehouse yet.", className="note")
+    tiles = []
+    for step, g in TESTS.groupby("step", sort=False):
+        ok = int(g["passed"].sum())
+        bad = len(g) - ok
+        tiles.append(html.Div([html.Div(step.replace("_", " "), className="step-name"),
+                               html.Div(f"{ok}/{len(g)}", className="step-n"),
+                               html.Div("✓" if bad == 0 else f"{bad} ✗", className="step-mark" + ("" if bad == 0 else " bad"))],
+                              className="step"))
+    return html.Div(tiles, className="steps")
+
+
+def join_summary():
+    if JOINS.empty:
+        return html.P("No join counts in this warehouse yet.", className="note")
+    m = {(r.join_name, r.metric): r.value for r in JOINS.itertuples()}
+    j1, j2 = (lambda k: m.get(("join1_items_x_districts", k), "–")), (lambda k: m.get(("join2_weather", k), "–"))
+
+    def fmt(v):
+        try:
+            return f"{int(v):,}"
+        except (TypeError, ValueError):
+            return str(v)
+
+    def line(*parts):
+        return html.Div([html.Span(fmt(p) if i % 2 == 0 else p, className="eq-n" if i % 2 == 0 else "eq-t")
+                         for i, p in enumerate(parts)], className="eq")
+    return html.Div([
+        html.Div([html.Div("Join 1 · items × districts (≥ 0.1 % overlap)", className="eq-title"),
+                  line(j1('candidate_pairs'), "intersecting pairs −", j1("pairs_slivers"), "border slivers =",
+                       j1('rows_out'), "rows"),
+                  line(j1("district_days"), "district-days ·", j1("representative_rows"), "representative rows ·",
+                       j1("duplicate_keys"), "duplicate keys")], className="eq-block"),
+        html.Div([html.Div("Join 2 · weather at the nearest UTC hour", className="eq-title"),
+                  line(j2('rows_in'), "rows in →", j2('rows_out'), "rows out ·",
+                       j2("rows_lost"), "lost ·", j2("rows_added"), "added"),
+                  line(j2('matched'), "matched ·", j2("unmatched"), "without weather ·",
+                       j2("duplicate_weather_keys"), "repeated weather keys")], className="eq-block"),
+    ], className="eqs")
+
+
+def reasons_table(frame, extra=None):
+    rows = [{"source": SOURCE_NAMES.get(r.source, r.source), "reason": r.reason, "records": int(r.records)}
+            for r in frame.itertuples()] if len(frame) else []
+    rows += extra or []
+    if not rows:
+        return html.P("None.", className="note")
+    return table(pd.DataFrame(rows), page_size=6)
+
+
 _wm, _wm_note = watermark_text()
+_last_ok = f"{LAST_OK['ended']} UTC · {LAST_OK['mode']}" if LAST_OK is not None else ""
 health_page = [
     row(html.Div([html.Div("Latest run", className="kpi-label"),
                   html.Div(str(LAST_RUN["status"]).capitalize() if LAST_RUN is not None else "–",
                            className=f"kpi-value status-{LAST_RUN['status'] if LAST_RUN is not None else 'none'}"),
                   html.Div(f"{LAST_RUN['started']} UTC · {LAST_RUN['mode']}" if LAST_RUN is not None else "",
                            className="kpi-note")], className="kpi"),
-        html.Div([html.Div("Data tests", className="kpi-label",
+        html.Div([html.Div("Data tests passed", className="kpi-label",
                            title="Pass/fail data tests of the latest successful run (info counts excluded)."),
                   html.Div(f"{N_PASS} / {len(TESTS)}", className="kpi-value"),
                   html.Div(f"{N_WARN} warning{'s' * (N_WARN != 1)} · {N_FAIL} failed", className="kpi-note")],
                  className="kpi"),
-        html.Div([html.Div("Quarantined records", className="kpi-label"),
-                  html.Div(f"{int(QUAR['records'].sum()) if len(QUAR) else 0:,}", className="kpi-value"),
-                  html.Div(" · ".join(f"{SOURCE_NAMES.get(s, s)} {int(n)}"
-                                      for s, n in QUAR.groupby("source")["records"].sum().items()) or "none",
+        html.Div([html.Div("Excluded by rules", className="kpi-label",
+                           title="Valid records outside the question: outside Lebanon, almost empty, or acquired "
+                                 "after the observation window."),
+                  html.Div(f"{N_EXCLUDED:,}", className="kpi-value"),
+                  html.Div("valid, out of scope", className="kpi-note")], className="kpi"),
+        html.Div([html.Div("Quarantined", className="kpi-label", title="Records that failed a data test, kept with "
+                                                                       "the reason."),
+                  html.Div(f"{N_QUARANTINED:,}", className="kpi-value"),
+                  html.Div(" · ".join(f"{SOURCE_NAMES.get(s, s)} {int(n)}" for s, n in
+                                      QUARANTINED.groupby("source")["records"].sum().items()) or "none",
                            className="kpi-note")], className="kpi"),
         html.Div([html.Div("Watermark (created)", className="kpi-label"), html.Div(_wm, className="kpi-value small"),
                   html.Div(_wm_note, className="kpi-note")], className="kpi")),
-    row(panel("Data quality", quality_table(), hint="latest successful run · ✓ pass ! warn ✗ fail i count")),
-    row(*join_tables()),
-    row(panel("Source profile", profile_table(), grow=3, hint="raw files before cleaning · staging after"),
-        panel("Quarantine", table(QUAR.rename(columns={"check_name": "test"}), page_size=8), grow=2,
-              hint="by source and reason")),
-    row(panel("Run history", table(RUNS[["started", "mode", "status", "seconds", "items_extracted", "items_loaded",
-                                         "quarantined", "items_left_out", "fact_rows"]], page_size=8),
-              hint="newest first · run_log")),
+    row(*[flow_card(title, parts) for title, parts in accounting()], cls="row flows"),
+    row(panel("Data tests by step", tests_by_step(), grow=2, hint=f"latest successful run · {_last_ok}"),
+        panel("Join row counts", join_summary(), grow=3, hint="latest run")),
+    html.Details([html.Summary("All data tests"), quality_table()], className="details block"),
+    html.Details([html.Summary("Excluded and quarantined records by reason"),
+                  row(panel("Excluded by rules", reasons_table(
+                      EXCLUDED, [{"source": "Earth Search", "reason": "acquired outside the observation window "
+                                  "(kept in staging)", "records": int(D["n_outside_window"])}]
+                      if D["n_outside_window"] else None)),
+                      panel("Quarantined (failed a test)", reasons_table(QUARANTINED)))], className="details block"),
+    html.Details([html.Summary("Join metrics"), row(*join_tables())], className="details block"),
+    html.Details([html.Summary("Source profile (raw files and staging)"), profile_table()], className="details block"),
+    html.Details([html.Summary("Run history"),
+                  table(RUNS[["started", "mode", "status", "seconds", "items_extracted", "items_loaded",
+                              "quarantined", "items_left_out", "fact_rows"]], page_size=8)], className="details block"),
 ]
 
 
@@ -447,7 +575,10 @@ app.layout = html.Div(className="app", children=[
         html.Div([html.Div("Clear Sky Lebanon", className="brand"),
                   html.Div("Sentinel-2 availability monitor", className="sub")]),
         html.Div([html.Span(PERIOD, className="chip"), html.Span(f"{len(NAMES)} districts", className="chip"),
-                  html.Span(f"Updated {LAST_REFRESH}", className="chip faint")], className="chips"),
+                  html.Span(f"Latest image {LATEST_IMAGE}", className="chip",
+                            title="Most recent acquisition in the warehouse (UTC)"),
+                  html.Span(f"Data refreshed {LAST_REFRESH}", className="chip faint",
+                            title="End of the latest successful pipeline run")], className="chips"),
     ])),
     html.Div(className="bar", children=html.Div(className="bar-inner", children=[
         filter_bar(), html.Div(id="scope", className="scope")])),
@@ -521,7 +652,7 @@ def overview(month, district, cloud_limit):
     agree = ((comp["day_cloud"] <= cloud_limit) == (comp["weather_cloud"] <= cloud_limit))
     kpis = (f"{usable:,}", usable_note,
             f"{n_with} / {len(NAMES)}", "with at least one usable day",
-            f"{delay.median():.1f} h" if len(delay) else "–", f"{len(delay):,} images" if len(delay) else "no image",
+            f"{delay.median():.1f} h" if len(delay) else "–", f"{len(delay):,} catalogue items" if len(delay) else "no catalogue item",
             f"{agree.mean():.0%}" if len(comp) else "–", f"{len(comp):,} compared district-days" if len(comp) else "nothing to compare")
     return (*kpis, map_figure(counts, district), ranking_figure(counts, district),
             *monthly_figure(district, cloud_limit, month))
@@ -529,22 +660,20 @@ def overview(month, district, cloud_limit):
 
 def map_figure(counts, district):
     has = counts[counts["acquisitions"] > 0]
-    # colour range = the range of the values shown (the colour bar gives the numbers), so differences between
-    # districts stay visible; a district with no image at all is grey, apart from the colours of the values
-    low = int(has["usable"].min()) if len(has) else 0
-    top = int(has["usable"].max()) if len(has) else 1
-    low, top = (low, top) if top > low else (max(0, top - 1), top + (top == 0))
+    # the colour scale starts at 0, so equal steps of colour are equal numbers of days and small differences
+    # between districts look small; the ranking next to the map gives the exact values
+    top = max(1, int(has["usable"].max()) if len(has) else 1)
     none = counts[counts["acquisitions"] == 0]
     share = has["share"].map(lambda v: f"{v:.0%} of covered days usable" if v == v else "no covered day")
     custom = pd.DataFrame({"name": has["district"], "gov": has["governorate"], "cov": has["covered"],
                            "acq": has["acquisitions"], "share": share, "rank": has["rank_text"]})
     fig = go.Figure(go.Choroplethmap(
         geojson=GEOJSON, featureidkey="properties.adm2_pcode", locations=has["district_key"], z=has["usable"],
-        zmin=low, zmax=top, colorscale=RAMP, marker={"line": {"color": "white", "width": 1.2}, "opacity": 1},
+        zmin=0, zmax=top, colorscale=RAMP, marker={"line": {"color": "white", "width": 1.2}, "opacity": 1},
         selected={"marker": {"opacity": 1}}, unselected={"marker": {"opacity": 1}}, customdata=custom,
         colorbar={"title": {"text": "usable<br>days", "side": "top", "font": {"size": 11}}, "thickness": 10, "len": 0.55,
                   "outlinewidth": 0, "x": 0.97, "tickfont": {"size": 11}, "tickformat": "d",
-                  "dtick": max(1, round((top - low) / 5))},
+                  "tick0": 0, "dtick": max(1, math.ceil(top / 4))},
         hovertemplate="<b>%{customdata[0]}</b> · %{customdata[1]}<br>%{z} usable days (rank %{customdata[5]})<br>"
                       "%{customdata[2]} covered · %{customdata[3]} acquisition days<br>%{customdata[4]}<extra></extra>"))
     if len(none):                       # no image at all in the selection: grey, not the colour of 0
@@ -561,20 +690,24 @@ def map_figure(counts, district):
 
 
 def ranking_figure(counts, district):
+    """All 26 districts, most usable days at the top; usable / covered days at the end of each bar; the rank
+    (districts with the same value share it, written 2=) in the hover."""
     ranked = counts.sort_values(["usable", "district"], ascending=[True, False])
     top = max(1, int(ranked["usable"].max()))
-    labels = [f"{r.district} <span style='color:{MUTED}'>{r.rank_text}</span>" for r in ranked.itertuples()]
+    labels = [f"<b>{r.district}</b>" if r.district_key == district else r.district for r in ranked.itertuples()]
     colour = [ACCENT if k == district else (NO_DATA if a == 0 else RAMP[4])
               for k, a in zip(ranked["district_key"], ranked["acquisitions"])]
+    text = [f"{u}" if c == 0 else f"{u} <span style='color:{MUTED}'>/ {c}</span>"
+            for u, c in zip(ranked["usable"], ranked["covered"])]
     fig = go.Figure(go.Bar(
-        x=ranked["usable"], y=labels, orientation="h", text=ranked["usable"], textposition="outside",
+        x=ranked["usable"], y=labels, orientation="h", text=text, textposition="outside",
         cliponaxis=False, textfont={"color": INK, "size": 11}, marker_color=colour,
         customdata=ranked[["district_key", "covered", "rank_text"]],
-        hovertemplate="%{y}<br>%{x} usable of %{customdata[1]} covered days<extra></extra>"))
-    fig.update_xaxes(visible=False, range=[0, top * 1.18])
-    fig.update_yaxes(type="category", tickfont={"size": 11, "color": INK_2}, showgrid=False)
+        hovertemplate="%{y}<br>%{x} usable of %{customdata[1]} covered days · rank %{customdata[2]}<extra></extra>"))
+    fig.update_xaxes(visible=False, range=[0, top * 1.28])
+    fig.update_yaxes(type="category", tickfont={"size": 11.5, "color": INK_2}, showgrid=False)
     style(fig, MAP_HEIGHT)
-    fig.update_layout(bargap=0.28, margin={"l": 8, "r": 18, "t": 4, "b": 4})
+    fig.update_layout(bargap=0.3, margin={"l": 8, "r": 8, "t": 4, "b": 4})
     return fig
 
 
@@ -593,7 +726,7 @@ def monthly_figure(district, cloud_limit, month):
             cliponaxis=False, textfont={"color": INK}, customdata=avg[["min", "max"]].values,
             hovertemplate="%{x}: %{y:.1f} usable days per district<br>lowest %{customdata[0]} · highest "
                           "%{customdata[1]}<extra></extra>"))
-        title = "Monthly coverage · average usable days per district"
+        title = "Monthly image availability · average usable days per district"
     else:
         mine = per[per["district_key"] == district].set_index("year_month")["usable"].reindex(MONTHS)
         colours = [GREY if PARTIAL[m] else (TEAL if h else RAMP[2]) for m, h in zip(MONTHS, highlight)]
@@ -603,7 +736,7 @@ def monthly_figure(district, cloud_limit, month):
         fig.add_trace(go.Scatter(x=x, y=avg["mean"], name="average of 26 districts", mode="markers",
                                  marker={"symbol": "line-ew", "size": 34, "line": {"width": 2.5, "color": ACCENT}},
                                  hovertemplate="%{x}: average %{y:.1f}<extra></extra>"))
-        title = f"Monthly coverage · {NAMES[district]}"
+        title = f"Monthly image availability · {NAMES[district]}"
     fig.update_xaxes(type="category")
     fig.update_yaxes(title="Usable days", rangemode="tozero")
     style(fig, 270, legend=district != ALL)
@@ -701,13 +834,13 @@ def delay(month, district):
     where = (LABEL[month] if month != ALL else PERIOD) + (f" · {NAMES[district]}" if district != ALL else "")
     if img.empty:
         e = empty()
-        return ("–", where, "–", "", "–", "", "0", "images", e, e, html.P("No image.", className="note"))
+        return ("–", where, "–", "", "–", "", "0", "catalogue items", e, e, html.P("No catalogue item.", className="note"))
     counts = [int(((d >= lo) & (d < hi)).sum()) for lo, hi, _ in DELAY_BINS]
     hist = go.Figure(go.Bar(x=[n for *_, n in DELAY_BINS], y=counts, marker_color=RAMP[5], text=counts,
                             textposition="outside", cliponaxis=False, textfont={"color": INK},
-                            hovertemplate="%{x}: %{y} images<extra></extra>"))
+                            hovertemplate="%{x}: %{y} catalogue items<extra></extra>"))
     hist.update_xaxes(type="category", title="Hours after acquisition")
-    hist.update_yaxes(title="Images")
+    hist.update_yaxes(title="Catalogue items")
     style(hist, 300)
 
     allimg = images_for(ALL, district)
@@ -716,7 +849,7 @@ def delay(month, district):
     colours = [ACCENT if m == month else (GREY if PARTIAL[m] else RAMP[5]) for m in MONTHS]
     by_month = go.Figure(go.Bar(x=[SHORT[m] for m in MONTHS], y=stats["median"], marker_color=colours, showlegend=False,
                                 customdata=stats[["n"]].fillna(0).values,
-                                hovertemplate="%{x}: median %{y:.1f} h (%{customdata[0]} images)<extra></extra>"))
+                                hovertemplate="%{x}: median %{y:.1f} h (%{customdata[0]} catalogue items)<extra></extra>"))
     by_month.add_trace(go.Scatter(x=[SHORT[m] for m in MONTHS], y=stats["p90"], mode="lines+markers", showlegend=False,
                                   line={"color": NAVY, "width": 2}, marker={"size": 8},
                                   hovertemplate="%{x}: 90 % within %{y:.1f} h<extra></extra>"))
@@ -725,12 +858,12 @@ def delay(month, district):
     style(by_month, 300)
 
     ext = img[img["delay_h"] > 72].sort_values("delay_h", ascending=False)
-    outliers = (html.P("No image took more than 72 hours.", className="note") if ext.empty else table(pd.DataFrame({
+    outliers = (html.P("No catalogue item took more than 72 hours.", className="note") if ext.empty else table(pd.DataFrame({
         "image": ext["image_key"], "acquired (UTC)": ext["acquired"].astype(str).str[:16],
         "in catalogue (UTC)": ext["created"].astype(str).str[:16], "delay h": ext["delay_h"].round(1),
         "ESA processing h": ext["processing_h"].round(1)}), page_size=6))
     return (f"{d.median():.1f} h", where, f"{d.quantile(0.9):.1f} h", "90 % appear sooner",
-            f"{(d <= 24).mean():.0%}", f"{int((d <= 24).sum()):,} images", f"{len(img):,}", "each counted once",
+            f"{(d <= 24).mean():.0%}", f"{int((d <= 24).sum()):,} catalogue items", f"{len(img):,}", "each counted once",
             hist, by_month, outliers)
 
 

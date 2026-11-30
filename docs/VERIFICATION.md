@@ -1,60 +1,77 @@
-# Verification on real data
+# Verification
 
-## Run and scope
+How the project is checked, and the results on the real data of the observation window (19 May to 20 November 2026).
 
-The updated project was run locally on Windows with Python 3.12 and live Earth Search, HDX and Open-Meteo sources on
-28 November 2026. The first run backfilled the six-month observation window; a second incremental run re-read the
-watermark overlap. This is a local verification, not a GitHub Actions run.
+## How to reproduce
 
-| Run | Mode | Result | Items read | Fact rows |
-|---|---|---|---:|---:|
-| `20261128T193215Z` | Initial six-month backfill | Success | 728 distinct | 3,999 |
-| `20261128T194321Z` | Incremental, two-day overlap | Success | 15 | 3,999 |
+```bash
+pytest -q                                                   # unit and integration tests, no internet
+python run_pipeline.py --start 2026-05-19 --end 2026-11-20  # live backfill of the window
+python run_pipeline.py                                      # live incremental run (watermark - 2 days)
+python scripts/verify_project.py                            # raw manifest, row accounting, tests, star schema, audit
+python scripts/methodology.py                               # approved rule vs daily union; no-data threshold
+python scripts/check_dashboard.py                           # every dashboard callback compared with SQL
+python scripts/browser_check.py --shots shots               # real browser, 4 screen sizes (needs Playwright)
+```
 
-The observation window is 26 May 2026 19:43 UTC to 28 November 2026 19:43 UTC. The acquisition dates present are
-29 May to 27 November; May and November are partial months, while June through October are complete.
+The **Verify** workflow (Actions > Verify > Run workflow) runs the same steps from a fresh clone on Linux, on the live
+sources, rebuilds the warehouse twice from the saved raw files and compares both rebuilds with each other and with the live
+warehouse; on macOS it runs the README commands and checks that the dashboard answers on port 8050. Every step runs with
+`pipefail`, so a failing command fails the workflow. The evidence is uploaded as the `verify-evidence` artifact.
 
-## Verification results
+## Live evidence and offline evidence
+
+| Evidence | Where it comes from |
+|---|---|
+| Live | requests to Earth Search, Open-Meteo and HDX during the backfill and the incremental runs (`logs/pipeline.log`, `data/raw/manifest.jsonl`) |
+| Offline | `python run_pipeline.py --offline`: the warehouse rebuilt from the raw files saved by a live run, with no network |
+
+The results below come from an offline rebuild of the raw files of the live backfill of 29 November 2026 (739 Earth Search
+items, 7 Open-Meteo responses, the HDX zip). The live runs of the Verify workflow on the same day produced the same star
+schema (186 dates, 26 districts, 512 images, 4,071 fact rows) and the same answers.
+
+## Results
 
 | Check | Result |
 |---|---|
-| Offline unit tests | 44 passed |
-| Raw manifest | 19 listed source files exist and match their recorded SHA-256 |
-| Source rows | 728 distinct Earth Search ids; 35,136 Open-Meteo hourly rows; 1,627 HDX polygons |
-| Row accounting | 728 items = 503 images in the star schema + 4 high-no-data items + 221 items outside the 26 districts |
-| Boundary accounting | 1,627 polygons = 1,610 real cadastres + 17 placeholders quarantined |
-| Data-quality tests | 45 checks on the second run; no stop-severity failures |
-| Star schema | 183 dates, 26 districts, 503 images, 3,999 fact rows; zero foreign-key, grain or unique-key violations |
-| Join checks | Join 2 preserved all 3,999 Join 1 rows; fact table matched a fresh recomputation from staging |
-| Incremental watermark | Latest `created` value matched the saved watermark; second request used the required two-day overlap |
-| Idempotence | All eight fingerprinted warehouse tables had identical row counts and SHA-256 fingerprints after the second run |
-| Dashboard | 832 callback calls passed across 7 months and 26 districts; 0 district-days were missing weather |
-| Verification script | 18 of 18 checks passed |
+| Unit and integration tests | 68 passed |
+| Raw manifest | every listed file exists and matches its SHA-256 |
+| Source rows | 739 Earth Search items (no repeated id); 35,712 Open-Meteo governorate-hours; 1,627 HDX polygons |
+| Item accounting | 739 items = 512 images in the star schema + 2 almost empty (no-data >= 95 %) + 225 touching no Lebanese district + 0 acquired outside the window; 0 failed an item test |
+| Boundary accounting | 1,627 polygons = 1,610 real cadastres + 17 placeholders in quarantine |
+| Join 1 (items x districts) | 737 items x 26 districts: 4,131 intersecting pairs - 60 border slivers = 4,071 rows; 0 duplicate keys; 1,493 district-days, one representative row each |
+| Join 2 (weather, nearest UTC hour) | 4,071 rows in, 4,071 out; 4,071 matched, 0 unmatched, 0 lost, 0 added; weather key unique |
+| Weather rows | 35,712 rows, 0 quarantined, 0 conflicting repeats |
+| Data tests | 66 of 66 passed (44 stop, 15 quarantine, 7 warn) plus 5 info counts |
+| Star schema | `dim_date` 186 days, `dim_district` 26, `dim_image` 512, `fact_image_district` 4,071; keys and relationships tested in the load transaction |
+| Fact table | rebuilt from staging with the pipeline's own functions and filters: same 4,071 image-district keys and the same values in all 12 analytical columns |
+| Audit (`verify_project.py`) | 19 of 19 checks passed |
+| Idempotence | two offline rebuilds of the same raw files give identical row counts, content hashes and answers |
+| Dashboard callbacks | 2,866 callback calls (every month x district x cloud limit, clicks, reset, record flow); every KPI, map value, ranking bar, district page, delay figure and record count equals SQL |
+| Browser test | 1280x720, 1366x768, 1440x900, 1920x1080: no console error, no horizontal overflow; usable district-days grow with the cloud limit (954 / 1,135 / 1,212 / 1,334 at 10 / 20 / 30 / 50 %) |
 
-The two-run idempotence comparison excludes the growing run log and normalizes quarantine bookkeeping fields, as described
-by `scripts/verify_project.py --fingerprint` and `--compare`.
+Items acquired after the window are counted separately: with the window ending on 10 November instead, the same raw files
+give 739 = 482 images + 217 left out by rules + 40 acquired outside the window, and the audit passes 19 of 19.
 
-## Findings from the verified window
+## Answer (approved rule)
 
-- **Usable district-days:** 1,072 across all observed dates; 961 in the five complete months. A day is usable when the
-  combined image footprints cover at least 50% of a district and estimated image cloud cover is no more than 20%.
-- **Complete-month averages:** 8.69 usable days per district in June, 8.31 in July, 8.00 in August, 8.77 in September,
-  and 3.19 in October. Partial months are excluded from this comparison.
-- **Catalogue delay:** among 503 images in the star schema, median delay was 5.5 hours, the 90th percentile was 27.3 hours,
-  and 78.3% appeared in the catalogue within 24 hours. Two images were indexed more than 72 hours after acquisition.
-- **Satellite and weather comparison:** 1,430 covered district-days had at least 50% coverage and a weather value.
-  Their Pearson correlation was 0.561. At a 20% clear/cloudy threshold, counts were 342 clear in both, 730 image-clear
-  / model-cloudy, 25 image-cloudy / model-clear, and 333 cloudy in both.
-- **Overlapping image footprints:** 1,265 district-days had overlapping items. Counting each part of the district once
-  changed two usable-day flags; the mean cloud estimate changed by 0.15 percentage points on overlap days.
+- 1,135 usable district-days of 1,456 covered (968 in the complete months June to October).
+- Average usable days per district: May* 2.77, June 8.65, July 8.27, August 8.00, September 8.77, October 3.54, November* 3.65
+  (* partial month).
+- Bcharre has the most usable days (48 of 56 covered); Aley, Baabda, Beirut, Chouf, El Meten, Jezzine, Saida and West Bekaa
+  have the fewest (42 each).
+- Catalogue delay (512 images, one value per item): median 5.5 h, 90th percentile 27.2 h, 77.9 % within 24 h, 2 images
+  over 72 h. 10 passes are split into two items (`_0` / `_1`); keeping only the first item of each pass (502 images) gives
+  the same median, 5.5 h.
+- Satellite vs weather (1,456 covered district-days, clear = cloud <= 20 %): agreement 45.0 %, Pearson r 0.53, 0 days
+  without weather.
 
-## Limitations
+## Method checks
 
-Earth Search cloud cover is item-level metadata, not a per-pixel cloud mask. Open-Meteo is a model value at one selected
-point per governorate, not a local satellite observation or ground-truth measurement. Therefore, the comparison describes
-association and differences between sources; it does not establish that either source is correct. The window also contains
-partial first and last months, which are kept separate from complete-month comparisons.
+- **Approved rule vs daily union** (same 1,493 district-days): 1,135 usable under the approved rule, 1,101 under the union
+  method; 46 days differ (40 usable only under the approved rule, because a cloudier second tile raises the area-weighted
+  cloud above 20 %; 6 only under the union). Spearman correlation of the two district rankings: 0.40; 20 districts change
+  rank, because the totals are close (42 to 48).
+- **No-data threshold:** 90 % leaves out 60 items, 95 % (used) 2, 99 % none; the usable district-days stay 1,135 in all three.
 
-Raw API response bodies are retained under `data/raw/` without reserialization. The Open-Meteo governorate mapping is kept
-in `.points.json` sidecars, and the manifest records source, URL, time, record count and SHA-256. These results apply to
-the source snapshot above; future API runs may return different records.
+The full source profile is in [PROFILING.md](PROFILING.md).
