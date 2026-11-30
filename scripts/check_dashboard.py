@@ -53,8 +53,29 @@ def sql_agree(month, limit):
                            WHERE f.is_day_representative AND f.is_covered_day AND f.weather_cloud IS NOT NULL {where}""").fetchone()
 
 
+def sql_by_district(month, limit):
+    """usable, covered and acquisition days per district, straight from the star schema."""
+    where = "" if month == ALL else f"AND dt.year_month = '{month}'"
+    rows = con.execute(f"""SELECT f.district_key,
+                                  count(*) FILTER (WHERE f.is_covered_day AND f.day_cloud <= {limit}),
+                                  count(*) FILTER (WHERE f.is_covered_day), count(*)
+                           FROM fact_image_district f JOIN dim_date dt USING (date_key)
+                           WHERE f.is_day_representative {where} GROUP BY 1""").fetchall()
+    return {k: (u, c, a) for k, u, c, a in rows}
+
+
+def sql_delay(month, key):
+    where = ["1 = 1"]
+    if month != ALL:
+        where.append(f"strftime(acquired, '%Y-%m') = '{month}'")
+    if key != ALL:
+        where.append(f"image_key IN (SELECT image_key FROM fact_image_district WHERE district_key = '{key}')")
+    return con.execute(f"SELECT count(*), median(delay_h) FROM dim_image WHERE {' AND '.join(where)}").fetchone()
+
+
 for limit in limits:
     for month in months:
+        per_district = sql_by_district(month, limit)
         for key in districts:
             out = ns["overview"](month, key, limit)
             calls += 1
@@ -63,6 +84,14 @@ for limit in limits:
                                                     and out[8].data[1].hoverinfo != "skip" else 0) == 26,
                    f"map must show the 26 districts ({month})")
             expect(len(out[9].data[0].y) == 26, "ranking must list the 26 districts")
+            if key == ALL:            # every bar and every map value equals SQL
+                bars = {k: int(x) for (k, *_), x in zip(out[9].data[0].customdata, out[9].data[0].x)}
+                expect(all(bars[k] == per_district.get(k, (0, 0, 0))[0] for k in bars),
+                       f"ranking values {month} {limit} differ from SQL")
+                shown = dict(zip(out[8].data[0].locations, out[8].data[0].z))
+                expect(all(int(v) == per_district[k][0] for k, v in shown.items()),
+                       f"map values {month} {limit} differ from SQL")
+                expect(out[8].data[0].zmin == 0, "the map colour scale starts at 0")
             if key == ALL:
                 expect(num(out[0]) == sql_usable(month, limit), f"usable days {month} {limit}: {out[0]} vs SQL")
                 n, agree = sql_agree(month, limit)
@@ -71,6 +100,10 @@ for limit in limits:
             out = ns["explorer"](key, month, limit)
             calls += 1
             expect(len(out) == 14, "explorer outputs")
+            if key != ALL:
+                u, c, a = per_district.get(key, (0, 0, 0))
+                expect((int(out[4]), int(out[6]), int(out[8])) == (u, c, a),
+                       f"explorer {key} {month} {limit}: {(out[4], out[6], out[8])} vs SQL {(u, c, a)}")
             out = ns["weather"](month, key, limit)
             calls += 1
             expect(len(out) == 10, "weather outputs")
@@ -82,9 +115,26 @@ for month in months:
         out = ns["delay"](month, key)
         calls += 1
         expect(len(out) == 11, "delay outputs")
-        if key == ALL and month == ALL:
-            median = con.execute("SELECT median(delay_h) FROM dim_image").fetchone()[0]
-            expect(out[0] == f"{median:.1f} h", f"median delay {out[0]} vs SQL {median:.1f}")
+        n, median = sql_delay(month, key)
+        if n:
+            expect(out[0] == f"{median:.1f} h" and num(out[6]) == n,
+                   f"delay {month} {key}: {out[0]} / {out[6]} images vs SQL {median:.1f} h / {n}")
+
+# pipeline health: the record flow of each source equals SQL
+flows = dict(ns["accounting"]())
+es = {label: n for label, n, _ in flows["Earth Search items"]}
+staged = con.execute("SELECT count(*) FROM stg_s2_items").fetchone()[0]
+q_items = con.execute("SELECT count(DISTINCT record_id) FROM quarantine WHERE source = 'earth_search' "
+                      "AND check_name NOT LIKE 'rule:%'").fetchone()[0]
+expect(sum(es.values()) == staged + q_items, f"Earth Search flow {sum(es.values())} vs staging {staged} + quarantined {q_items}")
+expect(es["in the star schema"] == con.execute("SELECT count(*) FROM dim_image").fetchone()[0], "images in the star schema")
+expect(sum(n for _, n, _ in flows["Open-Meteo hourly rows"]) ==
+       con.execute("SELECT count(*) FROM stg_weather").fetchone()[0]
+       + con.execute("SELECT count(*) FROM quarantine WHERE source = 'open_meteo'").fetchone()[0], "Open-Meteo flow")
+if con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = 'stg_cadastres'").fetchone()[0]:
+    expect(sum(n for _, n, _ in flows["HDX polygons"]) == con.execute("SELECT count(*) FROM stg_cadastres").fetchone()[0],
+           "HDX flow")
+calls += 1
 
 # map click, ranking click and reset
 resolve, no_update = ns["resolve_filters"], ns["no_update"]

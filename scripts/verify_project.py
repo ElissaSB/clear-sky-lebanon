@@ -24,6 +24,7 @@ from src.config import (CRS_METRIC, LOGS, MAX_CLOUD, MAX_NODATA, MIN_COVERAGE, O
                         PROCESSED, RAW, WAREHOUSE)
 from src.extract.earth_search import WATERMARK_FILE  # noqa: E402
 from src.results import month_status, observation_window  # noqa: E402
+from run_pipeline import in_window  # noqa: E402
 from src.transform import joins  # noqa: E402
 
 TABLES = ["stg_s2_items", "stg_weather", "stg_cadastres", "quarantine", "dim_date", "dim_district", "dim_image",
@@ -150,9 +151,20 @@ def main():
     check("distinct raw ids = staging items + quarantined items", len(raw_ids) == len(items) + q_items,
           f"{len(raw_ids)} = {len(items)} + {q_items}")
 
+    # the star schema holds only acquisitions inside the observation window; later items stay in staging
+    w_start, w_end = observation_window(con)
+    inside = in_window(items["acquired"], w_start, w_end)            # the pipeline's own window filter
+    n_outside_window = int((~inside).sum())
+    items_all, items = items, items[inside].reset_index(drop=True)
+    q_rules_in = con.execute("SELECT count(DISTINCT record_id) FROM quarantine WHERE source = 'earth_search' "
+                             "AND check_name LIKE 'rule:%' AND record_id IN (SELECT unnest(?))",
+                             [items["id"].tolist()]).fetchone()[0]
     n_images = con.execute("SELECT count(*) FROM dim_image").fetchone()[0]
-    check("staging items = images in the star schema + items left out by rules (all in quarantine)",
-          len(items) == n_images + q_rules, f"{len(items)} = {n_images} + {q_rules}")
+    say(f"- staging items acquired inside the window ({w_start:%Y-%m-%d} to {w_end:%Y-%m-%d}): {len(items):,}; "
+        f"outside it (kept in staging only): {n_outside_window}")
+    check("staging items = images in the star schema + items left out by rules (in quarantine) + acquired outside the window",
+          len(items_all) == n_images + q_rules_in + n_outside_window,
+          f"{len(items_all)} = {n_images} + {q_rules_in} + {n_outside_window}")
     n_cad, n_cad_valid = con.execute("SELECT count(*), sum(is_valid::INT) FROM stg_cadastres").fetchone()
     q_cad = con.execute("SELECT count(*) FROM quarantine WHERE source = 'hdx'").fetchone()[0]
     check("HDX polygons = real cadastres + placeholders in quarantine", n_cad == n_cad_valid + q_cad,
@@ -171,9 +183,32 @@ def main():
     say(f"- Join 1 (items x districts): {len(fact_rebuilt):,} image-district rows; "
         f"Join 2 (+ weather): {len(joined):,} rows; warehouse fact table: {len(fact):,} rows")
     check("Join 2 keeps every row of Join 1", len(joined) == len(fact_rebuilt))
-    check("the warehouse fact table equals a fresh recomputation from staging", len(fact) == len(fact_rebuilt))
+    # same keys AND same values: the rebuilt rows (pipeline functions, same filters) against the warehouse rows
+    rebuilt = joined.assign(date_key=pd.to_datetime(joined["acq_date"]).dt.strftime("%Y%m%d").astype(int))
+    both = fact.merge(rebuilt, on=["image_key", "district_key"], how="outer", suffixes=("", "_new"), indicator=True)
+    key_diff = int((both["_merge"] != "both").sum())
+    both = both[both["_merge"] == "both"]
+    value_cols = ["date_key", "item_coverage", "day_coverage", "day_cloud", "n_items_day", "is_day_representative",
+                  "is_covered_day", "is_usable_day", "day_coverage_union", "day_cloud_union", "is_usable_day_union",
+                  "weather_cloud"]
+    value_diff = {}
+    for c in value_cols:
+        a, b = both[c], both[c + "_new"]
+        if pd.api.types.is_float_dtype(a) or pd.api.types.is_float_dtype(b):
+            a, b = pd.to_numeric(a), pd.to_numeric(b)
+            same = ((a - b).abs() < 1e-9) | (a.isna() & b.isna())
+        else:
+            same = a.astype(str) == b.astype(str)
+        if (~same).any():
+            value_diff[c] = int((~same).sum())
+    check("the warehouse fact table equals a fresh recomputation from staging: same image-district keys",
+          key_diff == 0, f"{len(fact)} warehouse rows, {len(rebuilt)} rebuilt rows, {key_diff} keys in only one of them")
+    check("... and the same values in every analytical column (coverage, cloud, flags, union columns, weather, date)",
+          not value_diff, f"{len(value_cols)} columns compared on {len(both):,} rows"
+          + (f"; different: {value_diff}" if value_diff else ""))
     NUMBERS["counts"] = {"raw_features": raw_features, "raw_ids": len(raw_ids), "staging_items": len(items),
-                         "quarantined_items": int(q_items), "left_out_by_rules": int(q_rules), "kept": len(kept), "nodata_left_out": len(left_out),
+                         "quarantined_items": int(q_items), "left_out_by_rules": int(q_rules_in),
+                         "outside_window": n_outside_window, "kept": len(kept), "nodata_left_out": len(left_out),
                          "outside_lebanon": outside, "fact_rows": len(fact)}
 
     # ---------------------------------------------------------------- C4 data tests
@@ -326,7 +361,18 @@ def main():
         say("Images indexed more than 72 h after acquisition (processing = ESA generation time - acquisition):")
         table(ext.assign(acquired=ext["acquired"].astype(str).str[:16], created=ext["created"].astype(str).str[:16],
                          generation_time=ext["generation_time"].astype(str).str[:16]))
+    # grain: one value per Sentinel-2 item. A pass split into _0 / _1 items (seconds apart) gives two items; the
+    # sensitivity below keeps only the first item to appear for each platform, tile and date
+    img["pass"] = img["image_key"].str.replace(r"_\d+_L2A$", "", regex=True)
+    first = img.sort_values("created").drop_duplicates("pass")
+    check("catalogue delay counted once per image (no repeated image key in dim_image)", img["image_key"].is_unique,
+          f"{len(img)} images")
+    say(f"- items that share a platform, tile and date with another item (_0 / _1): "
+        f"{int(img['pass'].duplicated(keep=False).sum())} in {int(img['pass'].duplicated().sum())} passes; "
+        f"first item of each pass only: {len(first)} images, median {first['delay_h'].median():.1f} h, "
+        f"90th percentile {first['delay_h'].quantile(.9):.1f} h")
     NUMBERS["delay"] = {"images": len(img), "median": round(d.median(), 1), "p90": round(d.quantile(.9), 1),
+                        "first_item_per_pass": {"images": len(first), "median": round(first["delay_h"].median(), 1)},
                         "within_24h": round((d <= 24).mean(), 3), "over_72h": int((d > 72).sum()),
                         "max": round(d.max(), 1),
                         "extreme": ext[["image_key", "delay_h", "processing_h"]].round(1).to_dict("records")}
