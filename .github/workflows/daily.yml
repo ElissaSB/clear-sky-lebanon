@@ -22,6 +22,10 @@ on:
 
 concurrency: daily-pipeline     # never two runs at the same time
 
+defaults:
+  run:
+    shell: bash             # bash -e -o pipefail: a failing command fails the step, also inside a pipe
+
 jobs:
   run:
     runs-on: ubuntu-latest

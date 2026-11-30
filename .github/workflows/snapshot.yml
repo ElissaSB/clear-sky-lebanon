@@ -12,6 +12,10 @@ on:
         description: "Last acquisition date YYYY-MM-DD"
         default: "2026-11-20"
 
+defaults:
+  run:
+    shell: bash             # bash -e -o pipefail: a failing command fails the step, also inside a pipe
+
 jobs:
   snapshot:
     runs-on: ubuntu-latest

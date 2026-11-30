@@ -5,6 +5,10 @@ on:
   push:
   pull_request:
 
+defaults:
+  run:
+    shell: bash             # bash -e -o pipefail: a failing command fails the step, also inside a pipe
+
 jobs:
   tests:
     runs-on: ubuntu-latest

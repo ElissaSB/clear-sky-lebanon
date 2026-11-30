@@ -1,12 +1,16 @@
 # Full verification from a fresh clone, on the live sources (run by hand: Actions > Verify > Run workflow).
 # Linux: tests; October pilot in its own folder; the fixed window backfill (live); two incremental runs (live);
-# offline rebuild from the saved raw files, twice (idempotence on identical inputs); audit; methodology checks;
-# dashboard callbacks; real browser test with screenshots; MongoDB on the raw JSON; consolidated results.
+# offline rebuild from the saved raw files, twice, compared with each other and with the live warehouse; audit;
+# methodology checks; dashboard callbacks; real browser test with screenshots; MongoDB on the raw JSON; results.
 # macOS: the README commands as a MacBook user types them, then the dashboard answers on port 8050.
 name: Verify
 
 on:
   workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash             # bash -e -o pipefail: a failing command fails the step, also inside a pipe
 
 jobs:
   linux:
@@ -58,11 +62,15 @@ jobs:
           python scripts/verify_project.py --fingerprint fp_replay1.json
           python run_pipeline.py --offline
           python scripts/verify_project.py --fingerprint fp_replay2.json
-          { python scripts/verify_project.py --compare fp_replay1.json fp_replay2.json;
-            echo; echo "## Live warehouse vs offline rebuild of its raw files";
-            python scripts/verify_project.py --compare fp_live.json fp_replay1.json || true; } | tee evidence/idempotence.txt
+          set +e                                       # run both comparisons, keep the evidence, then fail if either differs
+          python scripts/verify_project.py --compare fp_replay1.json fp_replay2.json > evidence/idempotence.txt
+          same_replays=$?
+          { echo; echo "## Live warehouse vs offline rebuild of its raw files"; echo; } >> evidence/idempotence.txt
+          python scripts/verify_project.py --compare fp_live.json fp_replay1.json >> evidence/idempotence.txt
+          same_live=$?
+          set -e
           cat evidence/idempotence.txt >> "$GITHUB_STEP_SUMMARY"
-          python scripts/verify_project.py --compare fp_replay1.json fp_replay2.json > /dev/null
+          test "$same_replays" -eq 0 && test "$same_live" -eq 0
       - name: Verification and audit report
         run: python scripts/verify_project.py --json evidence/audit.json | tee evidence/audit.md >> "$GITHUB_STEP_SUMMARY"
       - name: Methodology - approved rule vs daily union, no-data threshold
@@ -79,7 +87,8 @@ jobs:
       - name: MongoDB extension on the real raw JSON
         run: |
           python -m src.load.mongo | tee evidence/mongo.txt
-          python -m src.load.mongo | head -1 | tee -a evidence/mongo.txt          # second load: same documents
+          python -m src.load.mongo > mongo_second.txt                              # second load: same documents
+          head -1 mongo_second.txt | tee -a evidence/mongo.txt
           { echo "## MongoDB"; cat evidence/mongo.txt; } >> "$GITHUB_STEP_SUMMARY"
       - name: Consolidated results
         run: |

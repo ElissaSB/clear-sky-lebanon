@@ -8,6 +8,10 @@ on:
     workflows: ["Daily pipeline"]
     types: [completed]
 
+defaults:
+  run:
+    shell: bash             # bash -e -o pipefail: a failing command fails the step, also inside a pipe
+
 jobs:
   mongo:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
