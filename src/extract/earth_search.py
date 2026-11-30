@@ -115,9 +115,12 @@ def extract(run_id, start=None, end=None, session=None):
         pause()
 
     matched = first_matched if first_matched is not None else data.get("numberMatched")
-    complete = matched is None or int(matched) == n_items
-    log.log(logging.INFO if complete else logging.WARNING,
-            "Earth Search: %d items in %d pages (numberMatched=%s)%s", n_items, page, matched,
-            "" if complete else " - fewer items than the API announced")
+    complete = matched is None or n_items >= int(matched)
+    log.info("Earth Search: %d items in %d pages (numberMatched=%s)", n_items, page, matched)
+    if not complete:
+        # an incomplete answer must not reach staging: the run fails, the warehouse and the watermark stay as they
+        # were, and the next run asks again (the pages already saved stay in the raw layer, untouched)
+        raise RuntimeError(f"Earth Search: {n_items} items received but {matched} announced; the extraction is "
+                           "incomplete, nothing is loaded")
     return {"items": n_items, "pages": page, "watermark": max_created, "incremental": not (start and end),
             "number_matched": matched, "complete": complete}
