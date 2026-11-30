@@ -13,6 +13,7 @@ from tests.conftest import fake_districts, fake_items, item, write_pages, write_
 from tests.test_extract import FakeSession
 
 WHOLE = box(35.4, 33.1, 35.7, 34.0)
+REAL_EXTRACT = earth_search.extract
 
 
 def page(features):
@@ -46,6 +47,21 @@ def test_same_id_in_two_pages_keeps_one_row_deterministically(data_dir):
     second = staging.parse_items("r")
     assert len(first) == 1 and first["cloud_cover"].iloc[0] == second["cloud_cover"].iloc[0] == 7   # later page wins
     assert first.attrs["superseded_versions"] == 1
+
+
+def test_staging_after_two_runs_equals_one_offline_parse_of_all_raw_files(data_dir):
+    # the same version read again in a later run (same `updated`): staging must not depend on the reading history
+    from src.load import database
+    first = item("X", WHOLE, "2026-10-09T08:25:00Z", "2026-10-09T15:00:00Z", cloud=5)
+    again = item("X", WHOLE, "2026-10-09T08:25:00Z", "2026-10-09T15:00:00Z", cloud=5)
+    write_pages(data_dir["RAW"], "20261001T000000Z", [first])
+    write_pages(data_dir["RAW"], "20261002T000000Z", [again])
+    con = database.connect()
+    for run_id in ["20261001T000000Z", "20261002T000000Z"]:
+        database.upsert_items(con, staging.parse_items(run_id))
+    live = con.execute("SELECT id, raw_file FROM stg_s2_items").fetchall()
+    offline = staging.latest_versions(staging.read_pages(staging.all_item_pages()), "replay")
+    assert live == list(zip(offline["id"], offline["raw_file"]))
 
 
 @pytest.fixture
@@ -98,6 +114,22 @@ def test_failure_before_loading_does_not_move_the_watermark(data_dir, pipeline, 
     with pytest.raises(ConnectionError):
         pipeline("second", [late], "2026-10-21T15:00:00Z")
     assert earth_search.read_watermark() == "2026-10-18T12:00:00Z"
+
+
+def test_incomplete_answer_fails_the_run_and_changes_nothing(data_dir, pipeline, monkeypatch):
+    pipeline("first", fake_items(), "2026-10-18T12:00:00Z")
+    before = sql(data_dir, "SELECT count(*), sum(is_usable_day::INT) FROM fact_image_district")
+    monkeypatch.setattr(earth_search, "pause", lambda: None)
+    short = {"features": [item("NEW", WHOLE, "2026-10-20T08:25:00Z", "2026-10-20T15:00:00Z")], "links": [],
+             "numberMatched": 5}                                                   # 1 item sent, 5 announced
+    monkeypatch.setattr(earth_search, "extract",
+                        lambda run_id, start=None, end=None: REAL_EXTRACT(run_id, start, end, session=FakeSession([short])))
+    with pytest.raises(RuntimeError, match="incomplete"):
+        run_pipeline.run(run_id="second")
+    assert earth_search.read_watermark() == "2026-10-18T12:00:00Z"
+    assert sql(data_dir, "SELECT count(*), sum(is_usable_day::INT) FROM fact_image_district") == before
+    assert sql(data_dir, "SELECT count(*) FROM stg_s2_items WHERE id = 'NEW'") == [(0,)]
+    assert sql(data_dir, "SELECT status FROM run_log WHERE run_id = 'second'") == [("failed",)]
 
 
 def test_watermark_file_is_written_atomically(data_dir):
