@@ -57,7 +57,8 @@ def count_rows(con, table):
 
 
 def upsert_items(con, items):
-    """Insert new items; replace an existing id only when the new record is more recent (`updated`)."""
+    """Insert new items; replace an existing id when the new record is not older (`updated`): a later read of the
+    same version replaces it too, so staging after several runs equals one offline parse of all raw files."""
     if items.empty:
         return 0
     con.register("new_items", _plain(items))
@@ -70,7 +71,7 @@ def upsert_items(con, items):
             generation_time = excluded.generation_time, platform = excluded.platform, tile = excluded.tile,
             cloud_cover = excluded.cloud_cover, nodata_pct = excluded.nodata_pct,
             footprint_wkt = excluded.footprint_wkt, raw_file = excluded.raw_file, loaded_run = excluded.loaded_run
-        WHERE excluded.updated > stg_s2_items.updated""")
+        WHERE excluded.updated >= stg_s2_items.updated""")
     con.unregister("new_items")
     return len(items)
 
