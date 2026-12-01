@@ -137,3 +137,19 @@ def test_watermark_file_is_written_atomically(data_dir):
     files = sorted(p.name for p in earth_search.WATERMARK_FILE.parent.iterdir())
     assert files == ["earth_search_watermark.json"]                             # no temporary file left
     assert json.loads(earth_search.WATERMARK_FILE.read_text())["created"] == "2026-10-18T12:00:00Z"
+
+
+def test_watermark_of_another_window_is_not_used(data_dir):
+    # a state saved before the window was fixed (old file without window_start, or another start date) must not
+    # skip the items acquired since the start of the current window: the run reads the whole window again
+    earth_search.STATE.mkdir(parents=True, exist_ok=True)
+    earth_search.WATERMARK_FILE.write_text(json.dumps({"created": "2026-11-30T13:44:24Z", "run_id": "old"}))
+    assert earth_search.read_watermark() is None
+    earth_search.WATERMARK_FILE.write_text(json.dumps({"created": "2026-11-30T13:44:24Z", "run_id": "old",
+                                                       "window_start": "2026-05-21"}))
+    assert earth_search.read_watermark() is None
+    earth_search.save_watermark("2026-11-30T13:44:24Z", "new")
+    assert earth_search.read_watermark() == "2026-11-30T13:44:24Z"
+    body = earth_search.build_request(watermark=None)
+    assert body["datetime"].startswith(f"{earth_search.OBSERVATION_START}T00:00:00Z/")
+    assert "query" not in body
