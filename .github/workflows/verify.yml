@@ -129,8 +129,9 @@ jobs:
           sleep 25
           code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8050/)
           layout=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8050/_dash-layout)
+          runs=$(python -c "import duckdb; con = duckdb.connect('data/clear_sky.duckdb', read_only=True); print(con.sql('SELECT mode, status FROM run_log').fetchall()); con.close()")
           { echo "## macOS ($(sw_vers -productVersion), $(python --version))";
             echo "- pytest: $(pytest -q -p no:warnings 2>/dev/null | tail -1)";
-            echo "- runs: $(python -c "import duckdb; print(duckdb.connect('data/clear_sky.duckdb', read_only=True).sql('SELECT mode, status FROM run_log').fetchall())")";
+            echo "- runs: $runs";
             echo "- dashboard http://127.0.0.1:8050/ -> $code, /_dash-layout -> $layout"; } >> "$GITHUB_STEP_SUMMARY"
           test "$code" = "200" && test "$layout" = "200"
