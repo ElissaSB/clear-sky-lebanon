@@ -27,15 +27,23 @@ WATERMARK_FILE = STATE / "earth_search_watermark.json"
 
 
 def read_watermark():
-    if WATERMARK_FILE.exists():
-        return json.loads(WATERMARK_FILE.read_text())["created"]
-    return None
+    """The saved watermark, or None when there is none or it was saved for another observation window: the
+    items acquired since the start of the current window have then never all been read, so the run reads the
+    whole window again (staging upserts by id, so nothing is duplicated)."""
+    if not WATERMARK_FILE.exists():
+        return None
+    saved = json.loads(WATERMARK_FILE.read_text())
+    if saved.get("window_start") != OBSERVATION_START:
+        log.warning("watermark saved for observation window starting %s, the window starts %s: "
+                    "reading the whole window again", saved.get("window_start", "unknown"), OBSERVATION_START)
+        return None
+    return saved["created"]
 
 
 def save_watermark(created_iso, run_id):
     STATE.mkdir(parents=True, exist_ok=True)
     tmp = WATERMARK_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"created": created_iso, "run_id": run_id,
+    tmp.write_text(json.dumps({"created": created_iso, "run_id": run_id, "window_start": OBSERVATION_START,
                                "saved_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}))
     tmp.replace(WATERMARK_FILE)   # atomic: a crash never leaves a half-written watermark
 

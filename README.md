@@ -49,7 +49,7 @@ source .venv/bin/activate                # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 
-pytest -q                                                              # 68 tests, no internet needed
+pytest -q                                                              # 69 tests, no internet needed
 CLEAR_SKY_DATA=data_pilot python run_pipeline.py --start 2026-10-01 --end 2026-10-31   # pilot month, own folder
 python run_pipeline.py --start 2026-05-19 --end 2026-11-20             # backfill of the observation window
 python run_pipeline.py                                                 # incremental (watermark - 2 days)
@@ -148,7 +148,8 @@ Months only partly inside the window are marked `*`.
   raw files; `scripts/verify_project.py --fingerprint` / `--compare` compare row counts, content hashes and the answers
   (run_log and the evidence tables grow with each run and are left out). Also a pytest test.
 - **Incremental:** watermark on `created`, saved atomically and only after the star schema is committed; each run re-reads the
-  last two days. An answer with fewer items than Earth Search announced fails the run before staging. A record read again
+  last two days. A watermark saved for another observation window is not used: the run reads the whole window
+  again. An answer with fewer items than Earth Search announced fails the run before staging. A record read again
   with the same `updated` replaces the stored one (newest file wins), the same choice an offline rebuild makes, so staging
   does not depend on the order of the runs. Limitation: `created` is set when an item is first indexed; a record changed later under the same id and
   older than the overlap would not be re-read.

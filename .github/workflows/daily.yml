@@ -65,7 +65,7 @@ jobs:
           python -c "import duckdb; con = duckdb.connect('data/clear_sky.duckdb', read_only=True); con.sql('SELECT * FROM run_log ORDER BY started_utc DESC LIMIT 10').show()"
       - name: Export the run log (kept as a file, in case the cache is ever lost)
         if: always()
-        run: python -c "import duckdb; duckdb.connect('data/clear_sky.duckdb', read_only=True).sql('SELECT * FROM run_log ORDER BY started_utc').write_csv('run_log.csv')"
+        run: python -c "import duckdb; con = duckdb.connect('data/clear_sky.duckdb', read_only=True); con.sql('SELECT * FROM run_log ORDER BY started_utc').write_csv('run_log.csv'); con.close()"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

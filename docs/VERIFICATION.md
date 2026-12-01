@@ -26,6 +26,13 @@ warehouse; on macOS it runs the README commands and checks that the dashboard an
 | Live | requests to Earth Search, Open-Meteo and HDX during the backfill and the incremental runs (`logs/pipeline.log`, `data/raw/manifest.jsonl`) |
 | Offline | `python run_pipeline.py --offline`: the warehouse rebuilt from the raw files saved by a live run, with no network |
 
+**Live runs on GitHub Actions (Verify, 30 November 2026, on `main`):**
+[run 46483437902](https://github.com/ElissaSB/clear-sky-lebanon/actions/runs/46483437902) passed on Linux and macOS. The
+backfill read 739 items; the first incremental run 778 (39 acquired after the window, kept in staging only), the second
+11 (created on or after the watermark minus 2 days). The live warehouse and two offline rebuilds of its raw files were
+identical in every table; the audit passed 21 of 21 checks; the dashboard and browser checks, MongoDB (778 documents
+after two loads) and the README commands on macOS all passed.
+
 The results below come from an offline rebuild of the raw files of the live backfill of 29 November 2026 (739 Earth Search
 items, 7 Open-Meteo responses, the HDX zip). The live runs of the Verify workflow on the same day produced the same star
 schema (186 dates, 26 districts, 512 images, 4,071 fact rows) and the same answers.
@@ -34,7 +41,7 @@ schema (186 dates, 26 districts, 512 images, 4,071 fact rows) and the same answe
 
 | Check | Result |
 |---|---|
-| Unit and integration tests | 68 passed |
+| Unit and integration tests | 69 passed |
 | Raw manifest | every listed file exists and matches its SHA-256 |
 | Source rows | 739 Earth Search items (no repeated id); 35,712 Open-Meteo governorate-hours; 1,627 HDX polygons |
 | Item accounting | 739 items = 512 images in the star schema + 2 almost empty (no-data >= 95 %) + 225 touching no Lebanese district + 0 acquired outside the window; 0 failed an item test |
