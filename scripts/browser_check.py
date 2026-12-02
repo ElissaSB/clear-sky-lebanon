@@ -143,6 +143,8 @@ def main():
                         settle(page)
                         results["timings_s"][tab] = round(time.time() - t, 2)
                         expect(page.locator(".nav-tab--on").inner_text().strip() == tab, f"{tab} did not open")
+                        bar_shown = page.locator("#filter-bar").is_visible()
+                        expect(bar_shown == (tab != "Pipeline health"), f"{tab}: filter bar visible = {bar_shown}")
                         if shots:
                             page.screenshot(path=str(shots / f"{name}.png"), full_page=True)
                     expect(text(page, "#district .Select-value-label") == after_map, "district lost when changing page")
