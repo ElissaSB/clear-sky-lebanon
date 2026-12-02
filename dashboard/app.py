@@ -155,6 +155,11 @@ def flags(days, cloud_limit):
     return days.assign(covered=days["is_covered_day"], usable=days["is_covered_day"] & (days["day_cloud"] <= cloud_limit))
 
 
+def ordinal(n):
+    n = int(n)
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
 def district_counts(month, cloud_limit):
     """Every district (0 when none): usable days, covered days, acquisition days, in the month or the window."""
     d = flags(pick(DAYS, month), cloud_limit)
@@ -165,7 +170,7 @@ def district_counts(month, cloud_limit):
         out[c] = out[c].astype(int)
     out["rank"] = out["usable"].rank(method="min", ascending=False).astype(int)
     tied = out.groupby("usable")["district_key"].transform("count") > 1
-    out["rank_text"] = out["rank"].astype(str) + tied.map({True: "=", False: ""})
+    out["rank_text"] = [("tied for " if t else "") + ordinal(r) for r, t in zip(out["rank"], tied)]
     out["share"] = out["usable"] / out["covered"].where(out["covered"] > 0)
     return out
 
@@ -378,10 +383,8 @@ overview_page = [
     row(kpi("Usable district-days", "o-usable",
             tip=f"District-days with an image covering ≥ {MIN_COVERAGE:.0%} of the district and cloud ≤ the limit. "
                 "Each district counts once per date."),
-        kpi("Districts with usable days", "o-districts"),
         kpi("Median catalogue delay", "o-delay", tip="Earth Search record created − acquisition, one value per image."),
-        kpi("Satellite–weather agreement", "o-weather", tip="Covered district-days where Sentinel-2 and Open-Meteo give the same "
-                                                  "clear / cloudy verdict at the cloud limit.")),
+        html.Div(id="o-answer", className="answer")),
     row(panel("Usable district-days by district", graph("map"), grow=3, hint="click a district", panel_id="map"),
         panel("District ranking", graph("ranking"), grow=2, hint="usable / covered days · click a bar")),
     row(panel("Monthly image availability", graph("monthly"), hint="* partial month", panel_id="monthly")),
@@ -580,7 +583,7 @@ app.layout = html.Div(className="app", children=[
                   html.Span(f"Data refreshed {LAST_REFRESH}", className="chip faint",
                             title="End of the latest successful pipeline run")], className="chips"),
     ])),
-    html.Div(className="bar", children=html.Div(className="bar-inner", children=[
+    html.Div(id="filter-bar", className="bar", children=html.Div(className="bar-inner", children=[
         filter_bar(), html.Div(id="scope", className="scope")])),
     html.Main(className="main", children=[
         dcc.Tabs(id="tabs", value="overview", className="nav", mobile_breakpoint=0, parent_className="nav-wrap",
@@ -619,19 +622,18 @@ SCOPES = {"overview": ("month", "district", "cloud limit"), "explorer": ("month"
 
 
 @app.callback(Output("scope", "children"), Output("cloud-tag", "children"), Output("cloud-tag", "className"),
-              Input("tabs", "value"), Input("cloud", "value"))
+              Output("filter-bar", "style"), Input("tabs", "value"), Input("cloud", "value"))
 def scope(tab, cloud_limit):
     used = SCOPES.get(tab, ())
+    hidden = {"display": "none"} if not used else {}      # Pipeline health: no filter applies, so no filter bar
     parts = [html.Span(name, className="on" if name in used else "off") for name in ("month", "district", "cloud limit")]
     text = [html.Span("Filters used here:" if used else "Filters not used on this page", className="lead"), *parts]
     tag = "approved rule" if cloud_limit == int(MAX_CLOUD) else "exploratory"
-    return text, tag, "tag " + ("tag-rule" if cloud_limit == int(MAX_CLOUD) else "tag-explore")
+    return text, tag, "tag " + ("tag-rule" if cloud_limit == int(MAX_CLOUD) else "tag-explore"), hidden
 
 
 @app.callback(Output("o-usable", "children"), Output("o-usable-note", "children"),
-              Output("o-districts", "children"), Output("o-districts-note", "children"),
-              Output("o-delay", "children"), Output("o-delay-note", "children"),
-              Output("o-weather", "children"), Output("o-weather-note", "children"),
+              Output("o-delay", "children"), Output("o-delay-note", "children"), Output("o-answer", "children"),
               Output("map", "figure"), Output("ranking", "figure"), Output("monthly", "figure"),
               Output("monthly-title", "children"),
               Input("month", "value"), Input("district", "value"), Input("cloud", "value"))
@@ -645,17 +647,38 @@ def overview(month, district, cloud_limit):
         me = counts.set_index("district_key").loc[district]
         usable, covered = int(me["usable"]), int(me["covered"])
         usable_note = f"of {covered} covered · {NAMES[district]}"
-    n_with = int((counts["usable"] > 0).sum())
-    img = images_for(month, district)
-    delay = img["delay_h"]
-    comp, _ = compared(month, district)
-    agree = ((comp["day_cloud"] <= cloud_limit) == (comp["weather_cloud"] <= cloud_limit))
+    delay = images_for(month, district)["delay_h"]
     kpis = (f"{usable:,}", usable_note,
-            f"{n_with} / {len(NAMES)}", "with at least one usable day",
             f"{delay.median():.1f} h" if len(delay) else "–", f"{len(delay):,} catalogue items" if len(delay) else "no catalogue item",
-            f"{agree.mean():.0%}" if len(comp) else "–", f"{len(comp):,} compared district-days" if len(comp) else "nothing to compare")
+            answer_text(counts, month, district, cloud_limit, delay))
     return (*kpis, map_figure(counts, district), ranking_figure(counts, district),
             *monthly_figure(district, cloud_limit, month))
+
+
+def answer_text(counts, month, district, cloud_limit, delay):
+    """The result of the current selection in two sentences (follows every filter)."""
+    when = f"In {LABEL[month].rstrip('*')}, " if month != ALL else ""
+    limit = "" if cloud_limit == int(MAX_CLOUD) else f" (cloud ≤ {cloud_limit} %, exploratory)"
+    days = lambda n: f"{n} usable day{'s' * (n != 1)}"
+    if district != ALL:
+        me = counts.set_index("district_key").loc[district]
+        first = f"{when}{NAMES[district]} had {days(int(me['usable']))}{limit}, {me['rank_text']} of {len(NAMES)} districts."
+    else:
+        top = int(counts["usable"].max()) if len(counts) else 0
+        leaders = counts[counts["usable"] == top].sort_values("district")["district"].tolist()
+        if top == 0:
+            first = f"{when}no district had a usable day{limit}."
+        elif len(leaders) == 1:
+            first = f"{when}{leaders[0]} led with {days(top)}{limit}."
+        elif len(leaders) == len(NAMES):
+            first = f"{when}all {len(NAMES)} districts tied with {days(top)}{limit}."
+        elif len(leaders) <= 3:
+            first = f"{when}{', '.join(leaders[:-1])} and {leaders[-1]} tied for the lead with {days(top)}{limit}."
+        else:
+            first = f"{when}{len(leaders)} districts tied for the lead with {days(top)}{limit}."
+    second = (f"The median catalogue delay{' of its images' if district != ALL else ''} was {delay.median():.1f} hours." if len(delay)
+              else "No image appeared in the catalogue for this selection.")
+    return first[0].upper() + first[1:] + " " + second
 
 
 def map_figure(counts, district):
@@ -674,7 +697,7 @@ def map_figure(counts, district):
         colorbar={"title": {"text": "usable<br>days", "side": "top", "font": {"size": 11}}, "thickness": 10, "len": 0.55,
                   "outlinewidth": 0, "x": 0.97, "tickfont": {"size": 11}, "tickformat": "d",
                   "tick0": 0, "dtick": max(1, math.ceil(top / 4))},
-        hovertemplate="<b>%{customdata[0]}</b> · %{customdata[1]}<br>%{z} usable days (rank %{customdata[5]})<br>"
+        hovertemplate="<b>%{customdata[0]}</b> · %{customdata[1]}<br>%{z} usable days (%{customdata[5]})<br>"
                       "%{customdata[2]} covered · %{customdata[3]} acquisition days<br>%{customdata[4]}<extra></extra>"))
     if len(none):                       # no image at all in the selection: grey, not the colour of 0
         fig.add_trace(go.Choroplethmap(
@@ -703,7 +726,7 @@ def ranking_figure(counts, district):
         x=ranked["usable"], y=labels, orientation="h", text=text, textposition="outside",
         cliponaxis=False, textfont={"color": INK, "size": 11}, marker_color=colour,
         customdata=ranked[["district_key", "covered", "rank_text"]],
-        hovertemplate="%{y}<br>%{x} usable of %{customdata[1]} covered days · rank %{customdata[2]}<extra></extra>"))
+        hovertemplate="%{y}<br>%{x} usable of %{customdata[1]} covered days · %{customdata[2]}<extra></extra>"))
     fig.update_xaxes(visible=False, range=[0, top * 1.28])
     fig.update_yaxes(type="category", tickfont={"size": 11.5, "color": INK_2}, showgrid=False)
     style(fig, MAP_HEIGHT)
@@ -763,7 +786,7 @@ def explorer(district, month, cloud_limit):
             f"{int(me['usable'])}", where,
             f"{int(me['covered'])}", f"≥ {MIN_COVERAGE:.0%} of the area",
             f"{int(me['acquisitions'])}", "dates with an image",
-            f"#{me['rank_text']}", f"of {len(NAMES)} districts · {where}",
+            me["rank_text"][0].upper() + me["rank_text"][1:], f"of {len(NAMES)} districts · {where}",
             calendar_figure(district, cloud_limit, month), cloud_figure(district, cloud_limit, month))
 
 
