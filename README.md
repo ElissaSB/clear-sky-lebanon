@@ -127,14 +127,14 @@ counting. Keys and relationships are tested inside the load transaction.
 
 ## Dashboard
 
-`dashboard/app.py` reads only the DuckDB warehouse. One filter bar for every page: month, district, cloud limit
+`dashboard/app.py` reads only the DuckDB warehouse. One filter bar for the analysis pages (hidden on Pipeline health, where no filter applies): month, district, cloud limit
 (20 % = approved rule; 10, 30 and 50 % are marked exploratory), reset. A click on the map or the ranking chooses a district.
 The header shows the observation window, the latest acquisition in the warehouse and when the data was last refreshed.
 The map colour scale starts at 0, so equal colour steps are equal numbers of days.
 
 | Page | Shows |
 |---|---|
-| Overview | usable district-days, districts with usable days, median catalogue delay, satellite–weather agreement; map of the 26 districts; ranking; monthly image availability |
+| Overview | usable district-days and median catalogue delay; the result of the selection in one sentence (leading district, delay), following every filter; map of the 26 districts; ranking; monthly image availability |
 | District explorer | the chosen district: usable, covered and acquisition days, rank; calendar of every day of the window; cloud of covered days |
 | Catalogue delay | median, 90th percentile, share within 24 h, catalogue items (unique STAC items); distribution; median by month; catalogue items over 72 h |
 | Weather comparison | agreement matrix at the cloud limit, both cloud values, missing weather counted separately |
