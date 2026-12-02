@@ -141,3 +141,8 @@ body { margin: 0; background: var(--page); color: var(--ink); overflow-x: hidden
 .details.block[open] { padding-bottom: 14px; }
 .details.block summary { font-size: 13.5px; font-weight: 600; color: var(--ink); }
 .details.block .row { margin-top: 10px; }
+
+/* overview: the answer of the current selection, beside the two headline numbers */
+.answer { flex: 2 1 380px; display: flex; align-items: center; background: var(--card); border: 1px solid var(--line);
+          border-left: 4px solid var(--teal); border-radius: 8px; padding: 14px 18px; font-size: 17px; line-height: 1.45;
+          font-weight: 600; color: var(--navy); }

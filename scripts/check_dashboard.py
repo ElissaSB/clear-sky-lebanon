@@ -79,24 +79,34 @@ for limit in limits:
         for key in districts:
             out = ns["overview"](month, key, limit)
             calls += 1
-            expect(len(out) == 12 and all(o is not None for o in out), f"overview {month} {key} {limit}: outputs")
-            expect(len(out[8].data[0].locations) + (len(out[8].data[1].locations) if len(out[8].data) > 1
-                                                    and out[8].data[1].hoverinfo != "skip" else 0) == 26,
+            expect(len(out) == 9 and all(o is not None for o in out), f"overview {month} {key} {limit}: outputs")
+            map_fig, rank_fig, answer = out[5], out[6], out[4]
+            expect(len(map_fig.data[0].locations) + (len(map_fig.data[1].locations) if len(map_fig.data) > 1
+                                                     and map_fig.data[1].hoverinfo != "skip" else 0) == 26,
                    f"map must show the 26 districts ({month})")
-            expect(len(out[9].data[0].y) == 26, "ranking must list the 26 districts")
+            expect(len(rank_fig.data[0].y) == 26, "ranking must list the 26 districts")
+            # the answer sentence names the leading district(s) or the chosen district with SQL's numbers
+            if key == ALL:
+                top = max((v[0] for v in per_district.values()), default=0)
+                leaders = [ns["NAMES"][k] for k, v in per_district.items() if v[0] == top]
+                expect(top == 0 or (f"{top} usable day" in answer and (len(leaders) > 3 or all(n in answer for n in leaders))),
+                       f"answer {month} {limit}: {answer!r} vs SQL leader(s) {leaders} with {top}")
+            else:
+                u = per_district.get(key, (0, 0, 0))[0]
+                expect(f"{ns['NAMES'][key]} had {u} usable day" in answer, f"answer {key} {month} {limit}: {answer!r} vs {u}")
+            n_img, med = sql_delay(month, key)
+            expect((n_img == 0 and "No image" in answer) or f"{med:.1f} hours" in answer,
+                   f"answer delay {month} {key}: {answer!r} vs SQL {med}")
             if key == ALL:            # every bar and every map value equals SQL
-                bars = {k: int(x) for (k, *_), x in zip(out[9].data[0].customdata, out[9].data[0].x)}
+                bars = {k: int(x) for (k, *_), x in zip(rank_fig.data[0].customdata, rank_fig.data[0].x)}
                 expect(all(bars[k] == per_district.get(k, (0, 0, 0))[0] for k in bars),
                        f"ranking values {month} {limit} differ from SQL")
-                shown = dict(zip(out[8].data[0].locations, out[8].data[0].z))
+                shown = dict(zip(map_fig.data[0].locations, map_fig.data[0].z))
                 expect(all(int(v) == per_district[k][0] for k, v in shown.items()),
                        f"map values {month} {limit} differ from SQL")
-                expect(out[8].data[0].zmin == 0, "the map colour scale starts at 0")
+                expect(map_fig.data[0].zmin == 0, "the map colour scale starts at 0")
             if key == ALL:
                 expect(num(out[0]) == sql_usable(month, limit), f"usable days {month} {limit}: {out[0]} vs SQL")
-                n, agree = sql_agree(month, limit)
-                if n:
-                    expect(out[6] == f"{agree / n:.0%}", f"weather agreement {month} {limit}: {out[6]} vs SQL")
             out = ns["explorer"](key, month, limit)
             calls += 1
             expect(len(out) == 14, "explorer outputs")
@@ -149,6 +159,9 @@ for tab in ["overview", "explorer", "delay", "weather", "health"]:
     calls += 1
 tag = ns["scope"]("overview", 10)[1]
 expect(tag == "exploratory" and ns["scope"]("overview", 20)[1] == "approved rule", "cloud tag")
+expect(ns["scope"]("health", 20)[3] == {"display": "none"}, "the filter bar must be hidden on Pipeline health")
+expect(all(ns["scope"](t, 20)[3] == {} for t in ["overview", "explorer", "delay", "weather"]),
+       "the filter bar must show on the analysis pages")
 con.close()
 
 if problems:
