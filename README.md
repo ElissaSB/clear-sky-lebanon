@@ -142,6 +142,9 @@ The map colour scale starts at 0, so equal colour steps are equal numbers of day
 
 Months only partly inside the window are marked `*`.
 
+**Demo video:** [docs/dashboard_demo.mp4](docs/dashboard_demo.mp4), a 2 min 48 s screen recording of the dashboard on the
+real warehouse (no sound): map and ranking, a click on a district, the cloud limit and month filters, then every page.
+
 ## Reliability
 
 - **Idempotent:** the same inputs give the same tables. `python run_pipeline.py --offline` rebuilds everything from the saved
@@ -161,8 +164,8 @@ Months only partly inside the window are marked `*`.
 ## Documents
 
 `docs/diagrams/` (architecture and star schema), `docs/screenshots/` (dashboard pages, real warehouse),
-`docs/PROFILING.md` (source profile), `docs/VERIFICATION.md` (how the project is verified and the results), and the report
-and slides.
+`docs/PROFILING.md` (source profile), `docs/VERIFICATION.md` (how the project is verified and the results), the report,
+the slides and the dashboard demo video (`docs/dashboard_demo.mp4`).
 
 ## Credits
 
