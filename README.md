@@ -38,8 +38,8 @@ No source needs a key. `.env` is only read for an optional MongoDB address (`.en
 
 ## How to run (from a fresh clone)
 
-1. **Get the code.** `git clone <repository-url>` (green *Code* button on GitHub), then `cd clear-sky-lebanon`.
-   The repository is private and shared with the instructor; clone it while signed in to GitHub.
+1. **Get the code.** `git clone https://github.com/ElissaSB/clear-sky-lebanon.git`, then `cd clear-sky-lebanon`.
+   The repository is public, so no GitHub account is needed.
 2. **Python 3.12** from [python.org](https://www.python.org/downloads/). Every workflow of the repository uses 3.12.
 3. In a terminal, inside the `clear-sky-lebanon` folder (macOS / Linux; Windows notes on the right):
 
